@@ -1,6 +1,6 @@
 import { Type } from 'typebox'
 import type { DraftUnitSource } from '../../../shared/types'
-import { voiceDisplayName } from '../voiceRef'
+import { resolveVoiceRef, voiceDisplayName } from '../voiceRef'
 import { defineTool } from './types'
 import {
   MARKUP_HINT,
@@ -12,7 +12,7 @@ import {
   sceneTitleOf,
   currentSceneId,
   bitTypeMonotony,
-  resolveVoice,
+  // resolveVoice 不再写入默认音色到单段草稿
   deliveryLanguageIssue,
   speakerRefIssue,
   languageMismatch,
@@ -110,14 +110,15 @@ export const draftTools = [
     risk: 'write',
     expose: { agent: true, mcp: true },
     description:
-      '把一段新内容记进底稿库（默认记到当前场景）：入库后后台自动合成，好了进入轮播（不出声，不是现场播报）。' +
-      '现场临时编的好桥段值得记；想现在就播直接用 speak，别用它。返回入库确认和归属场景。',
+      '临时补记 1 条新内容进底稿库（直播中灵光一现的好桥段用；入库后后台自动合成，不现场出声）。' +
+      '直播前批量写稿请用 draft_write；想现在播给观众请用 speak。',
     parameters: Type.Object({
-      text: Type.String({ description: `底稿文本（桥段就整段，单句就一句）。${MARKUP_HINT}` }),
-      textZh: Type.String({
-        description:
-          '中文对照（必填）：播出语言不是中文时给这句的准确中文翻译；中文节目就填与 text 相同的内容。界面上贴在原文下面'
-      }),
+      text: Type.String({ description: `底稿文本（自然口语，短句断气）。${MARKUP_HINT}` }),
+      textZh: Type.Optional(
+        Type.String({
+          description: '中文对照：外语节目必填；中文/自动节目可省略（自动沿用 text）'
+        })
+      ),
       type: Type.Optional(
         Type.String({
           description:
@@ -145,14 +146,17 @@ export const draftTools = [
       if (noPlan) return noPlan
       const capped = draftCapHit(ctx)
       if (capped) return capped
-      if (!params.textZh.trim()) return 'textZh 必填：播出文本和中文对照都要给（中文节目填与 text 相同的内容）'
+      const programId = activeProgramId(ctx)!
+      const lang = ctx.storage.sessionConfigLatest(programId)?.language ?? 'auto'
+      const needsZh = lang !== 'auto' && lang !== 'Chinese'
+      const resolvedZh = params.textZh?.trim() || (needsZh ? '' : params.text.trim())
+      if (!resolvedZh) return '外语节目必须填 textZh（准确中文对照）'
       const badSpeaker = speakerRefIssue(ctx, params.voice)
       if (badSpeaker) return badSpeaker
       const badDelivery = deliveryLanguageIssue(params.delivery)
       if (badDelivery) return badDelivery
       const wrongLanguage = languageMismatch(ctx, params.text)
       if (wrongLanguage) return wrongLanguage
-      const programId = activeProgramId(ctx)!
       const sceneId = params.sceneId?.trim() ?? currentSceneId(ctx)
       const siblings = ctx.draftUnits.list(programId).filter((u) => u.sceneId === sceneId)
       const variantIdx = siblings.reduce((max, u) => Math.max(max, u.variantIdx + 1), 0)
@@ -161,7 +165,7 @@ export const draftTools = [
         sceneId,
         variantIdx,
         text: params.text,
-        textZh: params.textZh.trim(),
+        textZh: resolvedZh,
         bitType: params.type?.trim() ?? '',
         delivery: params.delivery?.trim() ?? '',
         rate: params.rate,
@@ -170,7 +174,8 @@ export const draftTools = [
           params.pauseAfterMs === undefined
             ? undefined
             : Math.max(0, Math.min(10000, Math.floor(Number(params.pauseAfterMs) || 0))),
-        voiceId: resolveVoice(ctx, programId, params.voice) ?? '',
+        // 未显式指定本段音色时留空：合成和开播时动态跟随「本场默认音色」，换音色立刻对全稿生效
+        voiceId: params.voice?.trim() ? (resolveVoiceRef(ctx.storage, params.voice) ?? '') : '',
         speaker: cleanSpeaker(params.speaker),
         source: 'initial',
         sources: []
@@ -187,22 +192,21 @@ export const draftTools = [
     risk: 'write',
     expose: { agent: true, mcp: true },
     description:
-      '写稿入库：把为某个场景写好的桥段存进底稿库（一次 1~4 段；场景 sceneId 从 scene_list 拿）。' +
-      '桥段 = 一段 30~90 秒的连续讲述（多句、150~350 字），是合成和播放的最小单元——写成一个有起承转合的整体，别拆成单句。' +
-      'type 标内容形态：hook 开场钩 / story 故事 / scene 场景化 / math 算账 / compare 对比 / punchline 包袱（歇后语、顺口溜、段子）/ interact 互动 / cta 催单 / transition 转场 / closer 收尾（不进自动轮播，收尾时你用 speak 说出去）/ general 通用。' +
-      'delivery 写表演指示（一句话：情绪、语速、哪里停顿，比如「压低声音像说悄悄话，报价格前停一拍」）。' +
-      'sources 填每段参考过的来源名（商品名/文件名），没参考就空数组。' +
-      '不自动合成：入库是待合成状态，导演审完统一预合成，不用你管音频。返回入库段数和该场景库存；一批全是同一类型时会提醒换形态。',
+      '批量写稿入库（直播前备稿主工具，一次 1~4 段；sceneId 从 scene_list 拿）。' +
+      '按形态自然控制长短：hook 开场钩 / interact 互动 / transition 过渡 60~140 字利落入戏；story 故事 / scene 场景化 / math 算账 / compare 对比 / punchline 包袱 / cta 转化 140~260 字讲透；closer 收尾不进自动轮播。' +
+      '写人话：短句断气、具体生活画面、禁用营销号套路句；delivery 写一句中文整体基调（不写语速快慢）。' +
+      '不自动合成：入库为待配音状态，用户审完统一配音。',
     parameters: Type.Object({
       sceneId: Type.String({ description: '写到哪个场景（scene_list 拿 id）' }),
       items: Type.Array(
         Type.Object({
-          type: Type.String({ description: '桥段类型（见工具描述），自定义类型也行' }),
-          text: Type.String({ description: `桥段全文：多句连续口语，150~350 字，有铺垫有落点。${MARKUP_HINT}` }),
-          textZh: Type.String({
-            description:
-              '中文对照（必填）：播出语言不是中文时给准确中文翻译；中文节目填与 text 相同的内容。界面上贴在原文下面'
-          }),
+          type: Type.String({ description: '桥段类型（hook/story/scene/math/compare/punchline/interact/cta/transition/closer/general）' }),
+          text: Type.String({ description: `桥段口播正文：自然短句、长短错落。${MARKUP_HINT}` }),
+          textZh: Type.Optional(
+            Type.String({
+              description: '中文对照：外语节目必填；中文/自动节目可省略（自动沿用 text）'
+            })
+          ),
           delivery: Type.Optional(Type.String({ description: '表演指示，一句话，用中文（只有正文 text 用本场语言）' })),
           rate: Type.Optional(Type.Number({ description: '语速倍率（1.0 基准，0.85~1.3），不传用默认' })),
           pitch: Type.Optional(Type.Number({ description: '音调倍率（1.0 基准，0.9~1.1 保守），不传用默认' })),
@@ -234,9 +238,14 @@ export const draftTools = [
       if (noPlan) return noPlan
       const capped = draftCapHit(ctx)
       if (capped) return capped
-      const missing = params.items.findIndex((item) => !item.textZh?.trim())
-      if (missing >= 0) {
-        return `第 ${missing + 1} 段缺 textZh：每段都要同时给播出文本和中文对照（中文节目填与 text 相同的内容）`
+      const programId = activeProgramId(ctx)!
+      const lang = ctx.storage.sessionConfigLatest(programId)?.language ?? 'auto'
+      const needsZh = lang !== 'auto' && lang !== 'Chinese'
+      if (needsZh) {
+        const missing = params.items.findIndex((item) => !item.textZh?.trim())
+        if (missing >= 0) {
+          return `第 ${missing + 1} 段缺 textZh：外语节目每段都需附准确中文对照`
+        }
       }
       const badSpeaker = params.items.findIndex((item) => speakerRefIssue(ctx, item.voice))
       if (badSpeaker >= 0) return `第 ${badSpeaker + 1} 段：${speakerRefIssue(ctx, params.items[badSpeaker].voice)}`
@@ -247,16 +256,16 @@ export const draftTools = [
         params.items.map((item) => item.text)
       )
       if (wrongLanguage) return `第 ${wrongLanguage.index + 1} 段：${wrongLanguage.message}`
-      const programId = activeProgramId(ctx)!
-      const defaultVoice = resolveVoice(ctx, programId, undefined) ?? ''
+      // 默认音色留空由播放/合成阶段动态解析
       const saved = ctx.draftUnits.saveMany(
-        activeProgramId(ctx)!,
+        programId,
         params.sceneId.trim(),
         params.items.map((item) => ({
           text: item.text,
-          textZh: item.textZh?.trim() || undefined,
+          textZh: item.textZh?.trim() || (needsZh ? undefined : item.text.trim()),
           bitType: item.type,
-          voiceId: resolveVoice(ctx, programId, item.voice) ?? defaultVoice,
+          // 不显式传 voice 就留空，跟随本场默认音色（避免把写稿时的旧音色写死在每张卡片上）
+          voiceId: item.voice?.trim() ? (resolveVoiceRef(ctx.storage, item.voice) ?? '') : '',
           speaker: cleanSpeaker(item.speaker),
           delivery: item.delivery,
           rate: item.rate,
@@ -321,7 +330,7 @@ export const draftTools = [
             params.pauseAfterMs === undefined
               ? existing.pauseAfterMs
               : Math.max(0, Math.min(10000, Math.floor(Number(params.pauseAfterMs) || 0))),
-          voiceId: resolveVoice(ctx, programId, undefined) ?? existing.voiceId,
+          voiceId: existing.voiceId,
           source: existing.source,
           sources: existing.sources
         },

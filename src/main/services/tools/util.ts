@@ -17,7 +17,7 @@ export const DRAFT_HARD_CAP = 200
  * 完整教学在 system prompt 的「局部演法」段（PromptTemplateService.markupSection）。
  */
 export const MARKUP_HINT =
-  '正文里用演法标记做单句级表演：<cot text=情绪>句子</cot> 给关键句套情绪（桥段至少挑一处：报价/悬念/反转句）、<fx>笑声</fx> 插音效、<pause>600</pause> 停顿；delivery 只整段语气，两者都要写。不支持的音色合成时自动剥掉标记，放心写'
+  '口语短句为主，演法标记按需克制使用：<pause>400</pause> 放在自然换气处；<cot text=情绪>关键句</cot> 仅在真正情绪转折（压低声音/反转/惊喜）时偶尔点缀，不要每段硬塞；<fx>轻笑</fx> 偶发气口；delivery 写一句中文整段基调。不支持的音色会自动剥掉标记'
 
 /**
  * 音色优先级：显式指定的主播名称/音色 id > 本场默认音色。

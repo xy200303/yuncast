@@ -36,11 +36,12 @@ import type { KnowledgeService } from './KnowledgeService'
 import type { MemoryService } from './MemoryService'
 import type { ScriptService } from './ScriptService'
 import type { DraftUnitService } from './DraftUnitService'
-import { buildAgentTools } from './tools/catalog'
+import { buildAgentRagTools } from './tools/catalog'
 import { killRunningCommands } from './tools/shell'
 import type { ToolCtx } from './tools/types'
 import { LiveEventInbox, type LiveInboxEvent } from './LiveEventInbox'
 import { prepareLlmModel, resolveModelForDirector, streamLlmModel } from './llmModel'
+import { translateError } from './errorTranslate'
 import {
   clampOversizedMessages,
   estimateMsgTokens,
@@ -387,6 +388,7 @@ export class AgentService {
     this.session?.abort()
     // 中断不会有正常的收尾事件：思考/文本条目就地定稿，别让时间线卡在「思考中…」
     this.flushText()
+    this.setGenerating(false)
   }
 
   private setGenerating(value: boolean): void {
@@ -661,6 +663,45 @@ export class AgentService {
    * 收件箱批次送达：窗口期间会话停了/下播了/已暂停就整批退回 new（requeue）——
    * 事件不丢，暂停恢复/会话起来后由 notifyIdle 或新事件补排；退回不主动排唤醒，暂停期间不会自旋叫醒。
    */
+  /** 上一次自动插播「评论反应垫词」的时间戳（45 秒冷却，防刷屏） */
+  private lastReactionFillerAt = 0
+  private reactionFillerIdx = 0
+
+  private static readonly REACTION_FILLERS = [
+    '诶我看看评论区哈。',
+    '这个问题问得挺好。',
+    '稍等我瞄一眼弹幕。',
+    '诶刚好有朋友问到这个。'
+  ]
+
+  /** 收到评论批次且当前空闲/快冷场时，插一条极短可缓存垫词盖掉 LLM 思考延迟 */
+  private maybeInsertReactionFiller(events: LiveInboxEvent[]): void {
+    const hasComment = events.some((e) => e.kind === 'comment')
+    if (!hasComment) return
+    const now = Date.now()
+    if (now - this.lastReactionFillerAt < 45_000) return
+    const poolStatus = this.pool.getStatus()
+    // 队列里已有待播插播或正在正常播长内容时，不打扰节奏；只在接近空窗或空闲时秒接垫词
+    if (poolStatus.byLane.next > 0 || poolStatus.byLane.interrupt > 0) return
+    if (poolStatus.playing && poolStatus.active > 0) return
+    const programId = this.storage.getConfig().live.activeProgramId
+    const voiceId = programId ? (this.storage.sessionConfigLatest(programId)?.voiceId ?? '').trim() : ''
+    if (!voiceId) return
+    const phrase =
+      AgentService.REACTION_FILLERS[this.reactionFillerIdx++ % AgentService.REACTION_FILLERS.length]
+    this.lastReactionFillerAt = now
+    try {
+      this.pool.insertNext({
+        text: phrase,
+        voiceId,
+        sourceAgentId: 'anchor',
+        sourceKind: 'reply'
+      })
+    } catch {
+      // 垫词失败静默，不影响正式回复
+    }
+  }
+
   private deliverInboxBatch(batchText: string, events: LiveInboxEvent[]): void {
     if (
       !this.session ||
@@ -681,6 +722,7 @@ export class AgentService {
         ts: lastCommentEvent.receivedAt
       }
     }
+    this.maybeInsertReactionFiller(events)
     void this.ask(this.prompts.render('user.live_batch', { events: batchText }))
   }
 
@@ -744,6 +786,21 @@ export class AgentService {
     })
   }
 
+  /** 时间线错误卡片：把 LLM / 运行时失败如实推给对话面板，不再静默吞掉 */
+  private emitError(raw: string): void {
+    const { friendly, detail } = translateError(raw)
+    const id = `err-${Date.now()}-${randomUUID().slice(0, 6)}`
+    this.emitTimeline({
+      turnId: this.turnId,
+      entry: {
+        type: 'error',
+        id,
+        message: friendly || '模型调用失败，请检查模型配置或网络后重试',
+        ...(detail && detail !== friendly ? { detail: detail.slice(0, 600) } : {})
+      }
+    })
+  }
+
   /**
    * 引擎低水位自动续写（rolling 专属，index.ts 的 pool.low 策略分支调）：
    * 水位信号直达主播，不依赖触发器勾选；导演随时可以在对话里人工叫写。
@@ -789,17 +846,26 @@ export class AgentService {
               }
             : entry.type === 'ask'
               ? { type: 'ask', id: entry.id, ts, message: entry.message }
-              : {
-                type: 'tool',
-                id: entry.id,
-                ts,
-                turnId: event.turnId,
-                name: entry.name,
-                args: entry.args,
-                status: entry.status,
-                result: entry.result,
-                durationMs: entry.durationMs,
-              }
+              : entry.type === 'error'
+                ? {
+                    type: 'error',
+                    id: entry.id,
+                    ts,
+                    turnId: event.turnId,
+                    message: entry.message,
+                    ...(entry.detail ? { detail: entry.detail } : {})
+                  }
+                : {
+                  type: 'tool',
+                  id: entry.id,
+                  ts,
+                  turnId: event.turnId,
+                  name: entry.name,
+                  args: entry.args,
+                  status: entry.status,
+                  result: entry.result,
+                  durationMs: entry.durationMs,
+                }
       // 流式增量刻度不落库：库里的行必须是全文，等定稿（final/done）那次再写，
       // 顺带把"每 60ms 一次 UPSERT 整段文本"也去掉（长回复时这是笔不小的写放大）
       const isDeltaTick = 'append' in entry && entry.append === true
@@ -876,24 +942,23 @@ export class AgentService {
    */
   private draftParamsBlock(params: DraftBriefParams): string {
     const language = params.language ?? 'auto'
-    const languageRule =
-      language === 'auto'
-        ? '- 正文语言跟内容本身走'
-        : `- 正文（含 speak 的台词）必须用${PROGRAM_LANGUAGE_LABELS[language]}写，标点也用该语言的标点；中文只放 textZh（给导演看的对照）`
+    const isChinese = language === 'auto' || language === 'Chinese'
+    const languageRule = isChinese
+      ? '- 正文语言：中文口语（draft_write / draft_add 无需重复填写 textZh）'
+      : `- 正文（含 speak 的台词）必须用${PROGRAM_LANGUAGE_LABELS[language]}写，标点也用该语言的标点；中文对照放 textZh`
     return (
-      `\n\n# 本次写作参数（以这里为准：和你记忆里的旧配置、旧稿不一致时，按这里改）\n` +
+      `\n\n# 本次写作参数（以这里为准：与旧记忆不一致时按这里改）\n` +
       `- ${describeDraftParams(params)}\n` +
-      `${languageRule}\n` +
-      `- 拿不准（语言口径、风格、旧稿留不留）先用 ask_director 问导演，别猜着写`
+      `${languageRule}`
     )
   }
 
-  /** 写稿任务书：场景行（id/时长/要点）代码拼好，主文案走导演手册（user.draft_brief）；
-   *  末尾附本场写作参数与音色——台词都按本场风格写，没有卡司名单 */
+  /** 写稿任务书：拼入当前场次、项目简介、可用参考资料概览与本场写作参数 */
   private composeDraftBrief(script: Script, params: DraftBriefParams): string {
+    const program = this.script.getActive().program
     const scenes =
       script.scenes.length === 0
-        ? '  （还没有场景——先按节目主题用 create_scene 把场次搭出来，再逐场写）'
+        ? '  （还没有场次——按主题用 scene_create 建 1~3 个自然段落再分批写）'
         : script.scenes
             .map(
               (scene, i) =>
@@ -901,7 +966,104 @@ export class AgentService {
                 `目标：${scene.goal}；要点：${scene.keyPoints.replace(/\n/g, '；')}`
             )
             .join('\n')
-    return this.prompts.render('user.draft_brief', { scenes }) + this.draftParamsBlock(params)
+    const materials = this.knowledge.listMaterials()
+    const files = this.knowledge.listFiles()
+    const materialLines: string[] = []
+    if (materials.length > 0) {
+      materialLines.push(
+        `- 知识条目（${materials.length} 条，可用 material_read / price_check 读全文）：` +
+          materials.slice(0, 8).map((m) => `${m.name}${m.kind === 'product' && m.price > 0 ? `(¥${m.price})` : ''}`).join('、')
+      )
+    }
+    if (files.length > 0) {
+      materialLines.push(
+        `- 参考资料文件（${files.length} 份，可用 knowledge_search 检索）：` +
+          files.slice(0, 8).map((f) => f.name).join('、')
+      )
+    }
+    const session = program ? this.storage.sessionConfigLatest(program.id) : null
+    const briefContext = [
+      program?.theme?.trim() ? `\n# 本场主题要求\n${program.theme.trim()}` : '',
+      session?.styleDna?.trim()
+        ? `\n# 参考音频说话风格 DNA（请贴合这套口吻、口癖与断句节奏写稿）\n${session.styleDna.trim()}`
+        : '',
+      materialLines.length > 0 ? `\n# 已上传参考资料\n${materialLines.join('\n')}` : ''
+    ]
+      .filter(Boolean)
+      .join('\n')
+    return this.prompts.render('user.draft_brief', { scenes }) + briefContext + this.draftParamsBlock(params)
+  }
+
+  /**
+   * 单卡一键口语润色（不污染导演对话历史）：
+   * 复用导演大脑发一次轻量单轮改写请求，保持价格/参数事实不动，返回改写后文本并直接存回底稿。
+   */
+  async polishDraftUnit(
+    unitId: string,
+    mode: 'oral' | 'casual' | 'concise' | 'pause'
+  ): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+    const unit = this.storage.draftUnitGet(unitId)
+    if (!unit) return { ok: false, error: '底稿不存在' }
+    const resolved = resolveModelForDirector(this.storage, this.storage.getConfig().director)
+    const { model, apiKey } = await prepareLlmModel(resolved)
+    const session = this.storage.sessionConfigLatest(unit.programId)
+    const styleDna = session?.styleDna?.trim()
+    const goalMap: Record<typeof mode, string> = {
+      oral: '把这段话改得更像真人在自然口播：彻底去掉书面腔和 AI 味，拆成 8~18 字的自然短气口，保留全部真实信息与数字，不编造新事实。',
+      casual: '把这段话改得更松弛、更像和熟人朋友面对面闲聊：自然融入一两处生活化口语衔接（如「说白了」「你看啊」「讲真」），不端着不喊麦，保留全部事实与价格。',
+      concise: '把这段话精简得更利落紧凑：删掉车轱辘话、铺垫废话和空洞形容词，字数压缩 25%~35%，保留核心信息与真实画面感。',
+      pause: '在保持原意不变的前提下，调整断句节奏并在关键换气/转折处点缀 2~3 个自然停顿标记（如 <pause>500</pause>），必要时仅在 1 处真正情绪转折点加 <cot text=语气>句子</cot>，别硬塞。'
+    }
+    const systemPrompt =
+      '你是资深中文口播与播客台本润色编辑。只输出改写后的最终口播正文，不要解释、不要加引号、不要加标题或前缀。严禁篡改原稿中的任何价格、参数、优惠数字。'
+    const userPrompt =
+      `润色目标：${goalMap[mode]}\n` +
+      (styleDna ? `\n参考说话风格 DNA：\n${styleDna}\n` : '') +
+      `\n原稿：\n${unit.text}`
+
+    const stream = streamLlmModel(
+      model as Model<LlmApi>,
+      normalizeContext({
+        systemPrompt,
+        messages: [{ role: 'user', content: [{ type: 'text', text: userPrompt }], timestamp: Date.now() }]
+      }),
+      { apiKey, timeoutMs: 30_000, maxRetries: 1 }
+    )
+    let out = ''
+    for await (const ev of stream) {
+      if (ev.type === 'text_delta') out += ev.delta
+    }
+    const finalMsg = await stream.result()
+    if (finalMsg.stopReason === 'error') {
+      const detail = finalMsg.errorMessage || '模型调用失败'
+      return { ok: false, error: translateError(detail).friendly }
+    }
+    if (!out.trim()) {
+      out = finalMsg.content.map((part) => (part.type === 'text' ? part.text : '')).join('')
+    }
+    const cleaned = out.trim().replace(/^["'“”「」]+|["'“”「」]+$/g, '').trim()
+    if (!cleaned) return { ok: false, error: '润色结果为空，请重试' }
+    this.draftUnits.save(
+      {
+        programId: unit.programId,
+        sceneId: unit.sceneId,
+        variantIdx: unit.variantIdx,
+        seq: unit.seq,
+        text: cleaned,
+        textZh: session?.language === 'Chinese' || session?.language === 'auto' ? cleaned : unit.textZh,
+        bitType: unit.bitType,
+        delivery: unit.delivery,
+        rate: unit.rate,
+        pitch: unit.pitch,
+        pauseAfterMs: unit.pauseAfterMs,
+        voiceId: unit.voiceId,
+        speaker: unit.speaker,
+        source: unit.source,
+        sources: unit.sources
+      },
+      unit.id
+    )
+    return { ok: true, text: cleaned }
   }
 
 
@@ -1175,12 +1337,16 @@ export class AgentService {
       const message = error instanceof Error ? error.message : String(error)
       // 导演按了停止（abort）：不是故障，不进 error 态
       if (!/abort/i.test(message)) {
+        const translated = translateError(message)
         console.error('[YunCast] 主播 Agent 调用失败:', message)
-        this.setState('error', `LLM 调用失败：${message.slice(0, 200)}`)
+        this.emitError(message)
+        this.setState('error', translated.friendly)
         // 会话还活着就留着重试（下一条评论/触发器会再试），不要一报错就死透
       }
     } finally {
       this.busy = false
+      // 兜底清零 generating：异常若发生在 agent_start 之前或 agent_end 未触发，UI 不能卡死在转圈
+      this.setGenerating(false)
     }
   }
 
@@ -1557,12 +1723,10 @@ ${recentActions}` : '')
       describeProducePlan: (programId) => this.draftUnits.describeProducePlan(programId),
       projectRoot: () => this.currentProjectRoot()
     }
-    const allTools = buildAgentTools(toolCtx)
     const session = program ? this.storage.sessionConfigLatest(program.id) : null
     const infinite = session?.contentSource === 'infinite'
-    return infinite
-      ? allTools.filter((tool) => !IMPROVISED_TOOL_EXCLUDE.has(tool.name))
-      : allTools
+    // Tool RAG：高频核心工具直挂上下文 + search_tools / call_tool 覆盖全量已激活工具
+    return buildAgentRagTools(toolCtx, infinite ? IMPROVISED_TOOL_EXCLUDE : undefined)
   }
 
   private async createSession(
@@ -1656,9 +1820,11 @@ ${recentActions}` : '')
           | { stopReason?: string; errorMessage?: string }
           | undefined
         if (lastAssistant?.stopReason === 'error') {
-          const detail = lastAssistant.errorMessage ?? '未知错误'
+          const detail = lastAssistant.errorMessage ?? '模型调用失败（未返回错误详情）'
+          const translated = translateError(detail)
           console.error('[YunCast] 主播 Agent 调用失败:', detail)
-          this.setState('error', `LLM 调用失败：${detail.slice(0, 200)}`)
+          this.emitError(detail)
+          this.setState('error', translated.friendly)
         } else if (this.state === 'error') {
           this.setState('running')
         }

@@ -42,20 +42,30 @@ const RULES: ErrorRule[] = [
     test: /(tts|语音|合成)[\s\S]{0,80}?(fetch failed|econnrefused|enotfound|etimedout|eai_again|socket hang up|network|超时|timed?\s*out)/i,
     friendly: '连不上语音合成服务：检查网络，或稍后再试（也可能是服务商在维护）'
   },
+  // TTS 404（模型不存在 / 音色不匹配 / 地域端点错配）：必须在通用语言模型 404 之前拦截
+  {
+    test: /(tts|语音|合成|百炼|火山|minimax|fish|elevenlabs)[\s\S]{0,80}?(404|model not exist|not found)/i,
+    friendly: '语音合成模型不存在或地域/端点不匹配（404）：请到 设置 → 语音合成 检查启用的模型与接入地域'
+  },
   // 推流（FFmpeg / RTMP / 断流重推）
   {
     test: /ffmpeg|断流|rtmp|推流进程/i,
     friendly: '推流断了：到 设置 → 推流 检查推流地址和密钥，再确认网络正常'
   },
-  // 模型名不对（服务商 404）
+  // 模型名不对或端点路径错配（404）
   {
-    test: /model not found|404[\s\S]{0,80}?(model|模型)|(model|模型)[\s\S]{0,80}?404/i,
-    friendly: '模型名不对（服务商那边查不到这个模型）：到 设置 → 语言模型 重新选一个模型'
+    test: /model.?not.?found|does not exist|404[\s\S]{0,120}?(model|模型|not found|path)|(model|模型)[\s\S]{0,80}?404/i,
+    friendly: '模型名或 API 地址/协议不匹配（404）：请到 设置 → 语言模型 核对协议、地址与模型 ID 并点「测试」'
+  },
+  // 余额不足 / 欠费
+  {
+    test: /insufficient|arrearage|quota|balance|credit|余额不足|欠费/i,
+    friendly: '账号余额不足或配额已用尽：请检查服务商控制台余额与模型开通状态'
   },
   // 语言模型鉴权失败（通用 401/403，TTS 的已在上面拦截）
   {
-    test: /401|403|unauthorized|forbidden|invalid[_ ]api[_ ]key|incorrect api key/i,
-    friendly: '语言模型的密钥不对或没开通这个模型：到 设置 → 语言模型 检查接入的密钥'
+    test: /401|403|unauthorized|forbidden|invalid[_ ]api[_ ]key|incorrect api key|authentication/i,
+    friendly: '密钥鉴权失败（401/403）：请检查 API Key 是否正确、是否与所选地域/套餐端点匹配'
   },
   // 语言模型连不上（fetch 异常 / 拒连 / 域名解析失败）
   {

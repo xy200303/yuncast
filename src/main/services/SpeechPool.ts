@@ -142,8 +142,10 @@ export class SpeechPool {
   // ---------- 入池 ----------
 
   say(input: PoolSayInput): PoolItem {
-    // 显示稿与语音稿分离：display 带 @昵称，送 TTS 的转成自然称呼（见 speechText.ts）
-    const speechText = toSpeechText(input.text)
+    // 显示稿与语音稿分离：display 带 @昵称，送 TTS 的转成自然称呼 + 发音词典 + 口语归一（见 speechText.ts）
+    const activeProgramId = this.storage.getConfig().live.activeProgramId
+    const dict = activeProgramId ? this.storage.sessionConfigLatest(activeProgramId)?.pronunciationDict : undefined
+    const speechText = toSpeechText(input.text, dict)
     const text = input.text.trim()
     if (!text) throw new Error('话术内容为空')
     if (!input.allowLongText && text.length > POOL_LIMITS.textMaxLength) {
@@ -226,7 +228,7 @@ export class SpeechPool {
   // ---------- 池管理 ----------
 
   /** 修订未播条目：作废旧音频重合成。playing/done 不可改——说出去的话泼出去的水。 */
-  revise(id: string, newText: string, extra?: { pauseAfterMs?: number }): PoolItem {
+  revise(id: string, newText: string, extra?: { pauseAfterMs?: number; voiceId?: string }): PoolItem {
     const item = this.mustGet(id)
     const text = newText.trim()
     if (!text) throw new Error('话术内容为空')
@@ -237,17 +239,46 @@ export class SpeechPool {
     this.clearRetry(id)
     this.haltedIds.delete(id)
     const isStreamItem = item.stream && !item.audioPath
+    const nextVoice = extra?.voiceId?.trim()
+    const dict = item.scriptId ? this.storage.sessionConfigLatest(item.scriptId)?.pronunciationDict : undefined
     this.storage.poolItemUpdate(id, {
       text,
-      speechText: toSpeechText(text),
+      speechText: toSpeechText(text, dict),
       status: isStreamItem ? 'ready' : 'pending',
       audioPath: undefined,
       error: undefined,
+      ...(nextVoice ? { voiceId: nextVoice } : {}),
       ...(extra?.pauseAfterMs !== undefined ? { pauseAfterMs: extra.pauseAfterMs } : {})
     })
     // 流式条目文本即声音，改完就是新的；预合成条目回 pending，由合成窗口重新合成
     this.refresh()
     return this.mustGet(id)
+  }
+
+  /** 本场更换默认音色时，把池里该剧本已失败/待合成条目的旧音色一并切换过来，避免继续打旧服务商 */
+  rebindFailedVoice(scriptId: string, newVoiceId: string): void {
+    const voice = newVoiceId.trim()
+    if (!voice) return
+    const failed = this.storage
+      .poolItemFailedSince(Date.now() - 24 * 3600_000)
+      .filter((item) => item.scriptId === scriptId && item.voiceId !== voice)
+    const pending = this.storage
+      .poolItemActive(scriptId)
+      .filter((item) => item.status === 'pending' && item.voiceId !== voice)
+    let changed = false
+    for (const item of [...failed, ...pending]) {
+      this.cancelSynth(item.id)
+      this.clearRetry(item.id)
+      this.haltedIds.delete(item.id)
+      this.storage.poolItemUpdate(item.id, {
+        voiceId: voice,
+        status: 'pending',
+        audioPath: undefined,
+        error: undefined
+      })
+      changed = true
+    }
+    if (changed) this.refresh()
   }
 
   /** 撤销未播条目 */

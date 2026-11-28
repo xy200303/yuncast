@@ -39,29 +39,35 @@ export function StatsPage() {
   const [tab, setTab] = useState<'overview' | 'rank' | 'usage'>('overview')
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
+      <header className="flex h-11 shrink-0 items-center gap-2 border-b px-4">
         <BarChart3 className="size-4 shrink-0 text-primary" />
-        <h1 className="shrink-0 text-sm font-medium">统计</h1>
-        <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">播出与互动统计 + 全局用量（场次级明细在场次记录里）</p>
-      </header>
-      <Tabs value={tab} onValueChange={(v) => setTab(v as typeof tab)} className="min-h-0 flex-1 gap-0">
-        <div className="shrink-0 border-b px-4 pt-2">
-          <TabsList variant="line">
-            <TabsTrigger value="overview" className="px-3 text-xs">概览</TabsTrigger>
-            <TabsTrigger value="rank" className="px-3 text-xs">排行与热词</TabsTrigger>
-            <TabsTrigger value="usage" className="px-3 text-xs">用量</TabsTrigger>
-          </TabsList>
+        <h1 className="shrink-0 text-[13.5px] font-semibold">数据统计</h1>
+        <div className="ml-2 inline-flex rounded-lg bg-muted/60 p-0.5 text-xs">
+          {(
+            [
+              ['overview', '概览'],
+              ['rank', '排行与热词'],
+              ['usage', '模型与配音用量']
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`rounded-md px-2.5 py-1 transition-colors ${
+                tab === id
+                  ? 'bg-background font-medium text-foreground shadow-2xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
-        <TabsContent value="overview" className="min-h-0 overflow-auto">
-          <StatsBoard section="overview" />
-        </TabsContent>
-        <TabsContent value="rank" className="min-h-0 overflow-auto">
-          <StatsBoard section="rank" />
-        </TabsContent>
-        <TabsContent value="usage" className="min-h-0 overflow-auto">
-          <UsageBoard />
-        </TabsContent>
-      </Tabs>
+      </header>
+      <div className="min-h-0 flex-1 overflow-auto">
+        {tab === 'usage' ? <UsageBoard /> : <StatsBoard section={tab} />}
+      </div>
     </div>
   )
 }

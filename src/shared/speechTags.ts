@@ -86,9 +86,9 @@ const MARKUP_RE =
 /** 裸 <pause>（没写毫秒）的默认停顿 */
 const DEFAULT_PAUSE_MS = 500
 
-/** 停顿毫秒 → 省略号个数：大模型把 …… 读成停顿，约 500ms 一拍，最多三拍 */
+/** 停顿毫秒 → 省略号个数：仅在无法物理分片拼接时（如单句流式）作轻量兜底 */
 function pauseToEllipsis(ms: number): string {
-  const beats = Math.max(1, Math.min(3, Math.round(ms / 500)))
+  const beats = Math.max(1, Math.min(2, Math.round(ms / 500)))
   return '……'.repeat(beats)
 }
 
@@ -211,10 +211,70 @@ export function compileSpeechMarkup(raw: string, target: SpeechCompileTarget): s
       if (!fx) continue // 不认识的音效名：丢弃（瞎猜一个音效比没有更糟）
       if (target === 'volcano-cot') out.push(`<cot text=${fx.style}>${fx.word}</cot>`)
       else if (target === 'bailian-brackets') out.push(`[${fx.bailian}]`)
-      else out.push(fx.word)
+      // plain 模式绝不再把 <fx>轻笑</fx>/<fx>清嗓</fx> 硬念成“呵呵”“咳咳”——直接静默剥离更像真人
+      else if (out.length > 0 && !/[，,。.！!？?；;…\s]$/.test(out[out.length - 1])) out.push('，')
     }
   }
   return out.join('')
+}
+
+/**
+ * 将包含 <pause>ms</pause> 的文稿按真实停顿切分为若干可独立合成再拼接的片段，
+ * 同时保留每片内的 <cot> / <fx> 演法标记。
+ * 短换气（< minSplitMs，默认 500ms）不硬拆请求，保留在句内让 TTS 保持连贯韵律；
+ * 仅明显停顿（>= minSplitMs）才物理分片拼接；极短碎片自动并入相邻片段。
+ */
+export function splitSpeechByPauses(
+  raw: string,
+  maxChunks = 6,
+  minSplitMs = 500
+): { text: string; pauseAfterMs: number }[] {
+  const segments = parseSpeechMarkup(raw)
+  const rawChunks: { text: string; pauseAfterMs: number }[] = []
+  let buf = ''
+  const serialize = (seg: Exclude<SpeechSegment, { kind: 'pause' }>): string => {
+    if (seg.kind === 'text') return seg.text
+    if (seg.kind === 'cot') return `<cot text=${seg.style}>${seg.text}</cot>`
+    return `<fx>${seg.name}</fx>`
+  }
+  for (const seg of segments) {
+    if (seg.kind === 'pause') {
+      if (seg.ms < minSplitMs) {
+        // 短换气不物理切分：留在同一次合成里由标点/自然韵律处理，避免前后句起音调断层
+        buf += `<pause>${seg.ms}</pause>`
+        continue
+      }
+      if (buf.trim()) {
+        rawChunks.push({ text: buf.trim(), pauseAfterMs: seg.ms })
+        buf = ''
+      } else if (rawChunks.length > 0) {
+        rawChunks[rawChunks.length - 1].pauseAfterMs = Math.min(
+          5000,
+          rawChunks[rawChunks.length - 1].pauseAfterMs + seg.ms
+        )
+      }
+    } else {
+      buf += serialize(seg)
+    }
+  }
+  if (buf.trim()) rawChunks.push({ text: buf.trim(), pauseAfterMs: 0 })
+  if (rawChunks.length <= 1) return rawChunks
+
+  // 合并极短碎片（<4 字），并将总片数控制在 maxChunks 以内
+  const merged: { text: string; pauseAfterMs: number }[] = []
+  for (const chunk of rawChunks) {
+    const plainLen = stripSpeechTags(chunk.text).trim().length
+    if (plainLen === 0) continue
+    if (merged.length > 0 && (plainLen < 4 || merged.length >= maxChunks)) {
+      const prev = merged[merged.length - 1]
+      const joinPause = prev.pauseAfterMs >= 200 ? `<pause>${prev.pauseAfterMs}</pause>` : ''
+      prev.text = `${prev.text}${joinPause}${chunk.text}`
+      prev.pauseAfterMs = chunk.pauseAfterMs
+    } else {
+      merged.push({ ...chunk })
+    }
+  }
+  return merged
 }
 
 function bailianControlTag(style: string): string {

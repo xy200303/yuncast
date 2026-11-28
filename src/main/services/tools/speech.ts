@@ -19,12 +19,11 @@ export const speechTools = [
     risk: 'danger',
     expose: { agent: true, mcp: true },
     description:
-      '开口说话：排进话术池播出，会真的出声，直播间观众听得到。' +
-      '回评论/过渡/互动用一句完整口语；完整桥段（故事/讲解，多句 150~350 字）整段一次传入，别拆成单句多次调（语气会断）。' +
-      '内置主播注意：没开播或播报暂停时会被拒，备稿用 draft_add/draft_write。' +
-      '外部调用可用 voiceId 指定音色（不传 = 本场默认音色）。返回队列条目 id，没播前想改用 pool_revise。',
+      '开口说话：排进话术池播出并真的出声，直播间观众听得到。' +
+      '回评论/过渡用一句自然短口语；完整桥段整段一次传入，别拆成单句多次调（语气会断）。' +
+      '注意：未开播或播报暂停时会被拒，直播前备稿请用 draft_write。返回队列条目 id。',
     parameters: Type.Object({
-      text: Type.String({ description: `要说的话：一句短评，或一整段桥段。${MARKUP_HINT}` }),
+      text: Type.String({ description: `要说的话：一句自然短评，或一整段桥段。${MARKUP_HINT}` }),
       lane: Type.Optional(
         Type.Union([Type.Literal('queue'), Type.Literal('next'), Type.Literal('interrupt'), Type.Literal('filler')], {
           description: LANE_DESC
@@ -32,12 +31,12 @@ export const speechTools = [
       ),
       voiceId: Type.Optional(Type.String({ description: VOICE_DESC })),
       delivery: Type.Optional(
-        Type.String({ description: '表演指示（情绪/语气，一句话，中文，如「压低声音像说悄悄话」）——会真的拿去控制合成语气，模型支持语气指令才生效' })
+        Type.String({ description: '整段语气基调（中文一句话，如「松弛聊家常、真诚不喊麦」），模型支持语气指令时生效' })
       ),
-      rate: Type.Optional(Type.Number({ description: '语速倍率（1.0 基准，0.85~1.3）：催单加快、讲故事放慢' })),
-      pitch: Type.Optional(Type.Number({ description: '音调倍率（1.0 基准，0.9~1.1 保守）：激动拔高、悄悄话压低' })),
+      rate: Type.Optional(Type.Number({ description: '语速倍率（1.0 基准，0.85~1.3）：不传用默认' })),
+      pitch: Type.Optional(Type.Number({ description: '音调倍率（1.0 基准，0.9~1.1 保守）：不传用默认' })),
       emotion: Type.Optional(
-        Type.String({ description: '情感（仅火山模型生效）：happy / angry / sad / surprised 等，留空 = 接入默认' })
+        Type.String({ description: '情感（火山 / MiniMax 模型生效）：happy / calm / sad / surprised 等，留空 = 默认' })
       ),
       emotionScale: Type.Optional(
         Type.Number({ description: '情感强度（火山 emotion_scale，1~5，默认 4）：只在传了 emotion 时生效' })

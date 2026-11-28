@@ -152,15 +152,15 @@ export function NowPlayingBar({
       ? units.slice(currentIdx + 1).some((unit) => unit.status === 'ready')
       : units.some((unit) => unit.status === 'ready')
 
-  // —— 播放条上的水位：已播 / 就绪 / 待合成三段 ——
-  // 口径跟卡片流一致（同一份合并结果），条上的段数/位置不会和上面的卡片对不上
+  // —— 播放条上的水位：已播 / 已配音 / 待配音三段 ——
   const rows = running ? mergeRows(history, pool.items, drafts) : []
   const playedCount = running ? rows.filter((row) => row.played).length : 0
   const readyItems = pool.items.filter((item) => item.status === 'ready' || item.status === 'playing')
   const pendingItems = pool.items.filter((item) => item.status === 'pending' || item.status === 'synthesizing')
+  const draftReadyCount = drafts.filter((d) => d.status === 'ready' || d.rendered?.status === 'ready').length
   const total = running ? rows.length : drafts.length
-  const readyCount = running ? readyItems.length : 0
-  const pendingCount = running ? pendingItems.length : drafts.length
+  const readyCount = running ? readyItems.length : draftReadyCount
+  const pendingCount = running ? pendingItems.length : Math.max(0, drafts.length - draftReadyCount)
   const readySec = readyItems.reduce((sum, item) => sum + secondsOf(item.text), 0)
   const currentNo = running ? Math.min(playedCount + (playing ? 1 : 0), total) : 0
   const playedPct = total > 0 ? (playedCount / total) * 100 : 0
@@ -224,13 +224,15 @@ export function NowPlayingBar({
           {running ? `${String(currentNo).padStart(2, '0')}/${String(total).padStart(2, '0')}` : '未开播'}
         </span>
 
-        {/* 水位进度条：已播 / 就绪 / 待合成（三段平滑填充 + 当前位置圆点） */}
+        {/* 水位进度条：已播 / 已配音 / 待配音 */}
         <div
           className="relative flex h-5 min-w-[140px] flex-1 items-center"
           title={
             running
-              ? `已播 ${playedCount} 段 · 就绪 ${readyCount} 段 · 待合成 ${pendingCount} 段`
-              : `${pendingCount} 段底稿待播`
+              ? `已播 ${playedCount} 段 · 已配音 ${readyCount} 段 · 待配音 ${pendingCount} 段`
+              : total > 0
+                ? `共 ${total} 段 · 已配音 ${readyCount} 段 · 待配音 ${pendingCount} 段`
+                : '还没有话术'
           }
         >
           <div className="relative h-[6px] w-full overflow-hidden rounded-full bg-muted/80 shadow-[inset_0_1px_1px_rgba(0,0,0,.06)]">
@@ -255,13 +257,15 @@ export function NowPlayingBar({
           )}
         </div>
 
-        {/* 还能播多久 */}
+        {/* 还能播多久 / 配音进度 */}
         <span className="w-28 shrink-0 text-[12px] text-muted-foreground">
           {running
             ? readySec > 0
               ? `还能播 ${mmss(readySec)}`
               : '缓冲见底'
-            : `${drafts.length} 段待播`}
+            : total > 0
+              ? `已配音 ${readyCount}/${total} 段`
+              : '待写稿'}
         </span>
 
         <RecordIndicator />

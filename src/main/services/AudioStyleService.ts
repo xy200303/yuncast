@@ -503,4 +503,77 @@ export class AudioStyleService {
     }
     return { ok: true, style, rate, pitch, model, sampleUrl, metrics }
   }
+
+  /**
+   * 提取完整「说话风格 DNA」（首页音频一键复刻专用）：
+   * 一次上传音频同时获取：100 字 TTS 演法指令 + 客观声学语速/停顿指标 + 性格底色与口癖连接词，
+   * 拼成精简的 styleDna 文本直接写入本场配置，既管配音语气，也管导演写稿的口吻和断句节奏。
+   */
+  async extractStyleDna(input: {
+    samplePath?: string
+    sampleUrl?: string
+    focus?: string
+    model?: string
+  }): Promise<{
+    ok: boolean
+    style: string
+    styleDna: string
+    personality?: string
+    catchphrases?: string
+    rate?: number
+    pitch?: number
+    sampleUrl?: string
+    model: string
+    error?: string
+  }> {
+    const base = await this.analyze(input)
+    if (!base.ok) {
+      return {
+        ok: false,
+        style: '',
+        styleDna: '',
+        model: base.model,
+        sampleUrl: base.sampleUrl,
+        error: base.error
+      }
+    }
+    let personality = ''
+    let catchphrases = ''
+    try {
+      const persona = await this.analyzePersona({
+        sampleUrl: base.sampleUrl,
+        samplePath: base.sampleUrl ? undefined : input.samplePath,
+        focus: input.focus,
+        model: input.model
+      })
+      if (persona.ok) {
+        personality = persona.personality
+        catchphrases = persona.catchphrases
+      }
+    } catch {
+      // 人设提取失败不影响基础风格指令返回
+    }
+
+    const dnaLines: string[] = []
+    if (base.style) dnaLines.push(`说话基调：${base.style}`)
+    if (personality) dnaLines.push(`表达气质：${personality}`)
+    if (catchphrases) dnaLines.push(`常用口癖与连接词（自然穿插、别每句硬塞）：${catchphrases}`)
+    if (base.metrics) {
+      const speedDesc =
+        base.metrics.charsPerSec > 0 ? `约 ${base.metrics.charsPerSec} 字/秒` : '正常语速'
+      const pausePct = Math.round(base.metrics.silenceRatio * 100)
+      dnaLines.push(`语速与气口节奏：${speedDesc}，自然停顿占比约 ${pausePct}%`)
+    }
+    return {
+      ok: true,
+      style: base.style,
+      styleDna: dnaLines.join('\n'),
+      personality: personality || undefined,
+      catchphrases: catchphrases || undefined,
+      rate: base.rate,
+      pitch: base.pitch,
+      sampleUrl: base.sampleUrl,
+      model: base.model
+    }
+  }
 }

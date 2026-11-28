@@ -277,6 +277,9 @@ function rowToSessionConfig(row: Record<string, unknown>): SessionConfig {
     enabledTriggerIds: Array.isArray(triggerIds) ? triggerIds.map(String).filter(Boolean) : [],
     voiceId: str(row.voice_id),
     speakerVoices: parseJson<Record<string, string>>(row.speaker_voices, {}),
+    ttsParams: parseJson<Record<string, string | number>>(row.tts_params, {}),
+    pronunciationDict: parseJson<Record<string, string>>(row.pronunciation_dict, {}),
+    styleDna: str(row.style_dna),
     createdAt: num(row.created_at) ?? 0
   }
 }
@@ -448,6 +451,18 @@ export class StorageService {
         cost REAL
       )
     `)
+    // 兼容旧版应用库：usage_records / tts_records 的归属列曾叫 program_id，自动更名为 script_id 保住历史用量数据
+    const ensureScriptIdColumn = (table: 'usage_records' | 'tts_records'): void => {
+      const cols = this.adb.prepare(`PRAGMA table_info(${table})`).all() as { name?: string }[]
+      const names = new Set(cols.map((c) => c.name))
+      if (names.has('script_id')) return
+      if (names.has('program_id')) {
+        this.adb.exec(`ALTER TABLE ${table} RENAME COLUMN program_id TO script_id`)
+      } else {
+        this.adb.exec(`ALTER TABLE ${table} ADD COLUMN script_id TEXT`)
+      }
+    }
+    ensureScriptIdColumn('usage_records')
     this.adb.exec('CREATE INDEX IF NOT EXISTS usage_records_ts ON usage_records(ts)')
     this.adb.exec('CREATE INDEX IF NOT EXISTS usage_records_script ON usage_records(script_id, ts)')
     this.adb.exec(`
@@ -462,6 +477,7 @@ export class StorageService {
         cost REAL
       )
     `)
+    ensureScriptIdColumn('tts_records')
     this.adb.exec('CREATE INDEX IF NOT EXISTS tts_records_ts ON tts_records(ts)')
     this.adb.exec('CREATE INDEX IF NOT EXISTS tts_records_script ON tts_records(script_id, ts)')
 
@@ -469,7 +485,28 @@ export class StorageService {
 
   /** 挂上当前项目库：之后所有内容读写都落在它上面 */
   attachProject(db: DatabaseSync): void {
+    this.ensureSessionExtraColumns(db)
     this.projectDb = db
+  }
+
+  /** 兼容已有 v9 项目库：若 session_configs 尚无扩展列则无感补齐，不改 schema 版本 */
+  private ensureSessionExtraColumns(db: DatabaseSync): void {
+    try {
+      const cols = db.prepare('PRAGMA table_info(session_configs)').all() as { name?: string }[]
+      if (cols.length === 0) return
+      const names = new Set(cols.map((c) => c.name))
+      if (!names.has('tts_params')) {
+        db.exec("ALTER TABLE session_configs ADD COLUMN tts_params TEXT NOT NULL DEFAULT '{}'")
+      }
+      if (!names.has('pronunciation_dict')) {
+        db.exec("ALTER TABLE session_configs ADD COLUMN pronunciation_dict TEXT NOT NULL DEFAULT '{}'")
+      }
+      if (!names.has('style_dna')) {
+        db.exec("ALTER TABLE session_configs ADD COLUMN style_dna TEXT NOT NULL DEFAULT ''")
+      }
+    } catch {
+      // 忽略异常，避免影响旧库打开
+    }
   }
 
   /** 关掉项目：内容层退回一份内存空库，应用库和全局数据不受影响 */
@@ -549,11 +586,12 @@ export class StorageService {
 
   sessionConfigSave(config: SessionConfig): void {
     // 一个项目只有一份本场配置：重复保存就地覆盖（id 保持第一次那行，历史行不再累积）
+    this.ensureSessionExtraColumns(this.db)
     this.db
       .prepare(
         `INSERT INTO session_configs (id, script_id, language, content_type, instruction, preset, content_source,
-                                      synth_mode, end_mode, audio_policy, allow_live_events, enabled_trigger_ids, voice_id, speaker_voices, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                      synth_mode, end_mode, audio_policy, allow_live_events, enabled_trigger_ids, voice_id, speaker_voices, tts_params, pronunciation_dict, style_dna, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(script_id) DO UPDATE SET
            language = excluded.language,
            content_type = excluded.content_type,
@@ -567,6 +605,9 @@ export class StorageService {
            enabled_trigger_ids = excluded.enabled_trigger_ids,
            voice_id = excluded.voice_id,
            speaker_voices = excluded.speaker_voices,
+           tts_params = excluded.tts_params,
+           pronunciation_dict = excluded.pronunciation_dict,
+           style_dna = excluded.style_dna,
            created_at = excluded.created_at`
       )
       .run(
@@ -584,6 +625,9 @@ export class StorageService {
         JSON.stringify(config.enabledTriggerIds),
         config.voiceId ?? '',
         JSON.stringify(config.speakerVoices ?? {}),
+        JSON.stringify(config.ttsParams ?? {}),
+        JSON.stringify(config.pronunciationDict ?? {}),
+        (config.styleDna ?? '').trim(),
         config.createdAt
       )
   }

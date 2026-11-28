@@ -18,6 +18,7 @@ import { statsTools } from './stats'
 import { recordTools } from './record'
 import { shellTools } from './shell'
 import { fsTools } from './fs'
+import { CORE_AGENT_TOOL_NAMES, createRagMetaTools } from './rag'
 
 /**
  * 工具目录：唯一事实源。内置 agent 的 function-calling、MCP 的 tools/list、CLI 的 schema
@@ -83,6 +84,19 @@ export function toAgentTool(def: ToolDef, ctx: ToolCtx): AgentTool {
 
 export function buildAgentTools(ctx: ToolCtx): AgentTool[] {
   return toolsForAgent().map((def) => toAgentTool(def, ctx))
+}
+
+/**
+ * Tool RAG 模式（内置导演默认入口）：
+ * 全部可用工具保持激活，不全部塞进上下文；只直挂高频核心工具 + search_tools + call_tool，
+ * 显著降低上下文 token 占用，同时保持工具表静态不变以命中 LLM Prompt Cache。
+ */
+export function buildAgentRagTools(ctx: ToolCtx, excludeNames?: ReadonlySet<string>): AgentTool[] {
+  const active = excludeNames?.size
+    ? toolsForAgent().filter((def) => !excludeNames.has(def.name))
+    : toolsForAgent()
+  const core = active.filter((def) => CORE_AGENT_TOOL_NAMES.has(def.name)).map((def) => toAgentTool(def, ctx))
+  return [...core, ...createRagMetaTools(active, ctx)]
 }
 
 // ---------- MCP / CLI 出口：JSON Schema 直出（TypeBox schema 本身就是 JSON Schema） ----------

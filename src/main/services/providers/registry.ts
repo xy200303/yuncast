@@ -10,9 +10,13 @@ import type {
 } from '../../../shared/types'
 import { piCloudProviders } from './llm/piCloud'
 import { openAiProvider } from './llm/openai'
+import { anthropicProvider, googleProvider, openRouterProvider, minimaxProvider } from './llm/extraProviders'
 import { customProvider } from './llm/custom'
 import { volcanoTtsProvider } from './tts/volcano'
 import { bailianTtsProvider } from './tts/bailian'
+import { minimaxTtsProvider } from './tts/minimax'
+import { fishTtsProvider } from './tts/fish'
+import { elevenlabsTtsProvider } from './tts/elevenlabs'
 
 /**
  * 服务商注册表：语言模型（docs/09 §2、§3）与语音合成两侧共用同一套声明方式。
@@ -38,8 +42,12 @@ export interface FieldSpec {
   wide?: boolean
 }
 
-/** LLM 接入支持的协议（pi-ai 内置 API 实现）：completions = 各家 OpenAI 兼容通道；responses = OpenAI 官方 Responses；anthropic = Claude 兼容端点（Claude / Kimi Code 编程端点） */
-export type LlmApi = 'openai-completions' | 'openai-responses' | 'anthropic-messages'
+/** LLM 接入支持的四大标准协议（pi-ai 原生实现） */
+export type LlmApi =
+  | 'openai-completions'
+  | 'openai-responses'
+  | 'anthropic-messages'
+  | 'google-generative-ai'
 
 /** 接入上选的协议（params.apiProtocol，词表见 shared/types）映射成 pi-ai 的 api 实现 */
 export function resolveLlmApi(
@@ -52,27 +60,39 @@ export function resolveLlmApi(
       return 'openai-responses'
     case 'anthropic':
       return 'anthropic-messages'
+    case 'google':
+      return 'google-generative-ai'
     default:
       return 'openai-completions'
   }
 }
 
+/** 服务商的常用端点快填项（点一下自动填充 apiProtocol + baseUrl，不增加任何特殊字段） */
+export interface LlmEndpointPreset {
+  label: string
+  protocol: LlmApiProtocol
+  baseUrl: string
+}
+
 export interface LlmProviderDef {
-  /** 'deepseek' | 'qwen' | 'doubao' | 'kimi' | 'zai' | 'openai' | 'local-openai' | 'kimi-coding' */
   id: string
   label: string
   /** 渲染层图标键，见 ProviderIcon */
   icon: string
   /** 一句话说明，UI 里做副标题 */
   note: string
+  /** 是否支持从远端接口实时拉取音色列表（MiniMax / Fish Audio / ElevenLabs） */
+  supportsDynamicVoices?: boolean
   capabilities: { tools: boolean; streaming: boolean; contextWindow?: number }
   /**
    * 默认 API 协议（params.apiProtocol 没选时用它）：服务商只是预设（地址/说明/图标），
    * 协议在接入编辑器里可自由切换。
    */
   defaultApi: LlmApiProtocol
-  /** 各家自有参数（baseUrl / region / apiKey …）。协议不在这里——它是接入级通用配置 */
+  /** 各家自有参数（baseUrl / apiKey …）。协议不在这里——它是接入级通用配置 */
   configFields: FieldSpec[]
+  /** 常用端点快填（如阿里云百炼标准版/Coding Plan/国际站、Kimi Code、本地 Ollama 等） */
+  endpointPresets?: LlmEndpointPreset[]
   /** 该服务商的兜底模型名：只在完全没给出模型名时用（如本地服务），不是接入级的默认模型 */
   defaultModel: string
   /**
@@ -115,7 +135,15 @@ export interface ResolvedModel {
   advanced?: ModelAdvancedParams
 }
 
-const LLM_PROVIDER_DEFS: LlmProviderDef[] = [...piCloudProviders, openAiProvider, customProvider]
+const LLM_PROVIDER_DEFS: LlmProviderDef[] = [
+  ...piCloudProviders,
+  openAiProvider,
+  anthropicProvider,
+  googleProvider,
+  openRouterProvider,
+  minimaxProvider,
+  customProvider
+]
 
 export function listLlmProviders(): LlmProviderManifest[] {
   return LLM_PROVIDER_DEFS.map(({ toModelConfig: _toModelConfig, ...manifest }) => manifest)
@@ -180,6 +208,8 @@ export interface TtsProviderManifest {
   icon: string
   /** 一句话说明，UI 里做副标题 */
   note: string
+  /** 是否支持从远端接口实时拉取音色列表（MiniMax / Fish Audio / ElevenLabs） */
+  supportsDynamicVoices?: boolean
   capabilities: {
     /** 真流式（边合成边出） */
     streaming: boolean
@@ -202,7 +232,13 @@ export interface TtsProviderManifest {
   defaultSynthIntervalMs: number
 }
 
-const TTS_PROVIDER_DEFS: TtsProviderManifest[] = [volcanoTtsProvider, bailianTtsProvider]
+const TTS_PROVIDER_DEFS: TtsProviderManifest[] = [
+  volcanoTtsProvider,
+  bailianTtsProvider,
+  minimaxTtsProvider,
+  fishTtsProvider,
+  elevenlabsTtsProvider
+]
 
 export function listTtsProviders(): TtsProviderManifest[] {
   return TTS_PROVIDER_DEFS

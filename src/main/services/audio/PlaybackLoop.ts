@@ -124,10 +124,19 @@ export class PlaybackLoop {
       else if (result.stopped) this.pool.markDone(item.id)
       else this.pool.markFailed(item.id, result.error ?? '播放失败')
       this.current = null
-      // 段后停顿（条目自带的 pauseAfterMs，播放时调度）：默认 0 连续播；等满为止，急事车道可提前打断
-      if (result.ok && (item.pauseAfterMs ?? 0) > 0) {
-        await this.waitPause(item.pauseAfterMs ?? 0)
-        if (!this.running) break
+      // 段后自然呼吸停顿：显式 pauseAfterMs 带 ±12% 有机微抖动；常规段之间即使为 0 也留 240~460ms 真人换气（急事车道立刻打断）
+      if (result.ok) {
+        const explicit = item.pauseAfterMs ?? 0
+        const jittered =
+          explicit > 0
+            ? Math.round(explicit * (0.88 + Math.random() * 0.24))
+            : item.lane === 'normal' || item.lane === 'filler'
+              ? Math.round(240 + Math.random() * 220)
+              : 0
+        if (jittered > 0) {
+          await this.waitPause(jittered)
+          if (!this.running) break
+        }
       }
     }
   }

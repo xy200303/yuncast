@@ -20,13 +20,11 @@ import {
  *  agent 每条话术的 delivery 会覆盖它（TtsService.withPerformance） */
 const INSTRUCTION_PARAM: ParamSpec = {
   key: 'instruction',
-  label: '语气指令（风格底色）',
+  label: '默认语气指令',
   type: 'text',
-  help: '≤100 字，如「年轻活泼的女性，语速较快，带货场景」；每条话术的 delivery 会覆盖它'
+  help: '≤100 字，如「自然亲切的年轻女声，带货口吻」；每条话术的 delivery 会自动覆盖它'
 }
 
-/** Qwen-Audio-TTS / CosyVoice 系共用的合成参数（maas SpeechSynthesizer）。
- *  instruction 仅支持语气指令的模型声明（withInstruction），参数表单按 ParamSpec 自动渲染 */
 function maasParams(withInstruction = false): ParamSpec[] {
   return [
     {
@@ -35,56 +33,61 @@ function maasParams(withInstruction = false): ParamSpec[] {
       type: 'select',
       default: 'mp3',
       options: [
-        { value: 'mp3', label: 'MP3（兼容最好）' },
+        { value: 'mp3', label: 'MP3' },
         { value: 'wav', label: 'WAV' },
-        { value: 'pcm', label: 'PCM（流式推荐，免解码）' }
+        { value: 'pcm', label: 'PCM（流式免解码）' }
       ]
     },
     {
       key: 'sample_rate',
-      label: '采样率（Hz）',
+      label: '采样率 (Hz)',
       type: 'select',
       default: '24000',
       options: ['16000', '22050', '24000', '48000'].map((value) => ({ value, label: value }))
     },
     { key: 'volume', label: '音量', type: 'number', min: 0, max: 100, default: 50 },
-    { key: 'rate', label: '语速倍率（接入默认，agent 可按条覆盖）', type: 'number', min: 0.5, max: 2, step: 0.1, default: 1 },
-    { key: 'pitch', label: '音调倍率（接入默认，agent 可按条覆盖）', type: 'number', min: 0.5, max: 2, step: 0.1, default: 1 },
+    { key: 'rate', label: '默认语速', type: 'number', min: 0.5, max: 2, step: 0.1, default: 1, help: '0.5~2.0，单条话术可覆盖' },
+    { key: 'pitch', label: '默认音调', type: 'number', min: 0.5, max: 2, step: 0.1, default: 1, help: '0.5~2.0，单条话术可覆盖' },
     ...(withInstruction ? [INSTRUCTION_PARAM] : [])
   ]
 }
 
-const QWEN_AUDIO_NOTE = '需要业务空间 ID；支持语气指令与文本内嵌情感标签'
-const COSY_NOTE = '需要业务空间 ID；支持声音复刻；不吃语气指令（instruction 会被引擎 428 拒绝，已标记不支持）'
+const QWEN_AUDIO_NOTE = '需业务空间 ID；支持自然语言语气指令与内嵌情感/拟声标签'
+const COSY_NOTE = '需业务空间 ID；支持声音复刻'
+const COSY_V35_NOTE = '需业务空间 ID；支持自由风格语气指令（instruction）与声音复刻，拟人度更高'
+
+const QWEN3_TTS_PARAMS: ParamSpec[] = [
+  {
+    key: 'language_type',
+    label: '语种',
+    type: 'select',
+    default: 'Auto',
+    options: [
+      { value: 'Auto', label: 'Auto（自动）' },
+      { value: 'Chinese', label: 'Chinese（中文）' },
+      { value: 'English', label: 'English' },
+      { value: 'Japanese', label: 'Japanese（日语）' },
+      { value: 'Korean', label: 'Korean（韩语）' },
+      { value: 'German', label: 'German（德语）' },
+      { value: 'French', label: 'French（法语）' },
+      { value: 'Russian', label: 'Russian（俄语）' },
+      { value: 'Italian', label: 'Italian（意大利语）' },
+      { value: 'Spanish', label: 'Spanish（西班牙语）' },
+      { value: 'Portuguese', label: 'Portuguese（葡萄牙语）' }
+    ]
+  },
+  INSTRUCTION_PARAM
+]
 
 const models: TtsModelSpec[] = [
   {
     id: 'qwen3-tts-flash',
     label: 'Qwen3-TTS Flash',
-    note: '走 DashScope 通用端点，无需业务空间 ID；没有语速/音调/语气参数',
+    note: '无需业务空间 ID；低延迟多语种/方言语音合成，支持自然语言语气指令',
     kind: 'tts',
     streaming: true,
-    params: [
-      {
-        key: 'language_type',
-        label: '语种',
-        type: 'select',
-        default: 'Auto',
-        options: [
-          { value: 'Auto', label: 'Auto（自动）' },
-          { value: 'Chinese', label: 'Chinese（中文）' },
-          { value: 'English', label: 'English' },
-          { value: 'Japanese', label: 'Japanese（日语）' },
-          { value: 'Korean', label: 'Korean（韩语）' },
-          { value: 'German', label: 'German（德语）' },
-          { value: 'French', label: 'French（法语）' },
-          { value: 'Russian', label: 'Russian（俄语）' },
-          { value: 'Italian', label: 'Italian（意大利语）' },
-          { value: 'Spanish', label: 'Spanish（西班牙语）' },
-          { value: 'Portuguese', label: 'Portuguese（葡萄牙语）' }
-        ]
-      }
-    ],
+    instruction: true,
+    params: QWEN3_TTS_PARAMS,
     voices: qwen3TtsFlashVoices
   },
   {
@@ -174,25 +177,25 @@ const models: TtsModelSpec[] = [
   {
     id: 'cosyvoice-v3.5-plus',
     label: 'CosyVoice V3.5 Plus',
-    note: '需要业务空间 ID；官方未公布系统音色目录，用复刻音色或手动输入',
+    note: COSY_V35_NOTE,
     kind: 'tts',
     needsWorkspace: true,
     streaming: true,
-    instruction: false,
+    instruction: true,
     cloneTarget: true,
-    params: maasParams(false),
+    params: maasParams(true),
     voices: []
   },
   {
     id: 'cosyvoice-v3.5-flash',
     label: 'CosyVoice V3.5 Flash',
-    note: '需要业务空间 ID；官方未公布系统音色目录，用复刻音色或手动输入',
+    note: COSY_V35_NOTE,
     kind: 'tts',
     needsWorkspace: true,
     streaming: true,
-    instruction: false,
+    instruction: true,
     cloneTarget: true,
-    params: maasParams(false),
+    params: maasParams(true),
     voices: []
   }
 ]
@@ -201,7 +204,7 @@ export const bailianTtsProvider: TtsProviderManifest = {
   id: 'bailian',
   label: `${TTS_PROVIDER_SHORT.bailian}（Qwen-TTS / CosyVoice）`,
   icon: 'bailian',
-  note: 'SSE 真流式、支持语气指令；声音复刻走 voice-enrollment（需公网音频地址）',
+  note: '支持 SSE 真流式、自然语言语气指令与声音复刻',
   capabilities: {
     streaming: true,
     clone: true,
@@ -218,18 +221,28 @@ export const bailianTtsProvider: TtsProviderManifest = {
       placeholder: 'sk-…'
     },
     {
+      key: 'region',
+      label: '服务地域',
+      type: 'select',
+      default: 'cn-beijing',
+      options: [
+        { value: 'cn-beijing', label: '华北 2（北京 · 国内站）' },
+        { value: 'ap-southeast-1', label: '新加坡（国际站）' }
+      ],
+      help: '百炼 API Key 与地域强绑定，请与控制台所在地域保持一致'
+    },
+    {
       key: 'workspaceId',
       label: '业务空间 ID',
       type: 'text',
-      placeholder: 'CosyVoice / Qwen-Audio / 声音复刻必须填',
-      help: 'qwen3-tts-flash 不用填；用 CosyVoice/声音复刻才要——在百炼控制台左上角「工作空间（业务空间）」详情里复制，形如 wks-xxxx',
-      wide: true
+      placeholder: 'wks-xxxx（CosyVoice / Qwen-Audio / 复刻必填）',
+      help: 'Qwen3-TTS 无需填写；使用 CosyVoice / Qwen-Audio / 声音复刻时，从百炼控制台左上角「业务空间」复制'
     },
     {
       key: 'baseUrl',
-      label: 'API 地址（可选）',
+      label: '自定义地址（可选）',
       type: 'text',
-      placeholder: '留空用官方默认 https://dashscope.aliyuncs.com/api/v1'
+      placeholder: '留空按地域自动选择'
     }
   ],
   models,

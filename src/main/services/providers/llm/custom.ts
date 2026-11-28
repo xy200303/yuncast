@@ -6,9 +6,9 @@ import type { LlmProviderDef } from '../registry'
  */
 export const customProvider: LlmProviderDef = {
   id: 'local-openai',
-  label: '自定义接口',
+  label: '自定义 / 本地接口',
   icon: 'local-openai',
-  note: '地址和协议全部自己填：本地服务（Ollama / vLLM）或任何兼容网关',
+  note: '任选四大标准协议，适配中转网关或 Ollama / LM Studio / vLLM',
   capabilities: { tools: true, streaming: true },
   defaultApi: 'completions',
   configFields: [
@@ -17,17 +17,22 @@ export const customProvider: LlmProviderDef = {
       label: 'API 地址',
       type: 'text',
       placeholder: 'http://127.0.0.1:11434/v1',
-      help: '按所选协议填到对应层级：OpenAI 兼容一般以 /v1 结尾；Anthropic 填域名根路径即可',
+      help: 'OpenAI 兼容填到 /v1；Anthropic 填根路径或 /apps/anthropic；Gemini 填到 /v1beta',
       required: true
     },
     {
       key: 'apiKey',
-      label: 'API Key（本地服务多数不需要）',
+      label: 'API Key',
       type: 'password',
       secret: true,
       optional: true,
-      placeholder: '留空即可'
+      placeholder: '本地服务可留空'
     }
+  ],
+  endpointPresets: [
+    { label: 'Ollama 本地', protocol: 'completions', baseUrl: 'http://127.0.0.1:11434/v1' },
+    { label: 'LM Studio 本地', protocol: 'completions', baseUrl: 'http://127.0.0.1:1234/v1' },
+    { label: 'vLLM 本地', protocol: 'completions', baseUrl: 'http://127.0.0.1:8000/v1' }
   ],
   // 自定义接口的模型名由用户自己有什么模型决定，没有通用默认值
   defaultModel: '',

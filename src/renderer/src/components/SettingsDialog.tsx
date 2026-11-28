@@ -1,83 +1,166 @@
 import { useEffect, useState } from 'react'
-import { AudioLines, AudioWaveform, BookOpen, Brain, Cable, Compass, Info, MessageSquareText, Palette, PlugZap } from 'lucide-react'
+import { AudioLines, BookOpen, Brain, Cable, Info, MessageSquareText, Palette, PlugZap } from 'lucide-react'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
-import { useAppStore, type SettingsPaneId } from '../stores/useAppStore'
+import { selectLlmReady, useAppStore, type SettingsPaneId } from '../stores/useAppStore'
 import { AboutPane } from './settings/AboutPane'
 import { AppearancePane } from './settings/AppearancePane'
-import { DirectorSection } from './settings/DirectorPane'
 import { LlmSection } from './settings/LlmPane'
 import { McpPane } from './settings/McpPane'
 import { PromptsSection } from './settings/PromptsPane'
 import { TtsSection } from './settings/TtsPane'
-import { AudioStylePane } from './settings/AudioStylePane'
 import { StreamSection } from './settings/StreamPane'
 import { CommentGatewayCard } from './settings/CommentPane'
 
-type Pane = SettingsPaneId
+type ActivePane = 'llm' | 'tts' | 'prompts' | 'stream' | 'comment' | 'mcp' | 'appearance' | 'about'
 
-const PANES: { id: Pane; label: string; icon: typeof Palette }[] = [
-  { id: 'appearance', label: '外观', icon: Palette },
-  { id: 'director', label: '导演', icon: Compass },
-  { id: 'llm', label: '语言模型', icon: Brain },
-  { id: 'prompts', label: '导演手册', icon: BookOpen },
-  { id: 'tts', label: '语音合成', icon: AudioLines },
-  { id: 'audioStyle', label: '音频理解', icon: AudioWaveform },
-  { id: 'stream', label: '推流', icon: Cable },
-  { id: 'comment', label: '连接器', icon: MessageSquareText },
-  { id: 'mcp', label: '开放接口', icon: PlugZap },
-  { id: 'about', label: '关于', icon: Info }
+const NAV_GROUPS: {
+  title: string
+  items: { id: ActivePane; label: string; icon: typeof Palette }[]
+}[] = [
+  {
+    title: 'AI 能力',
+    items: [
+      { id: 'llm', label: '语言模型', icon: Brain },
+      { id: 'tts', label: '语音合成', icon: AudioLines },
+      { id: 'prompts', label: '导演手册', icon: BookOpen }
+    ]
+  },
+  {
+    title: '直播与生态',
+    items: [
+      { id: 'stream', label: '推流与声卡', icon: Cable },
+      { id: 'comment', label: '平台连接器', icon: MessageSquareText },
+      { id: 'mcp', label: '开放接口', icon: PlugZap }
+    ]
+  },
+  {
+    title: '通用',
+    items: [
+      { id: 'appearance', label: '外观', icon: Palette },
+      { id: 'about', label: '关于', icon: Info }
+    ]
+  }
 ]
 
-/** 设置：全局弹窗（对齐 TermPilot），左侧栏目、右侧当前项。从侧边栏底部入口打开。 */
+/** 兼容旧深链（director → llm，audioStyle → tts） */
+function normalizePane(target: SettingsPaneId | null): ActivePane {
+  if (!target || target === 'director') return 'llm'
+  if (target === 'audioStyle') return 'tts'
+  return target
+}
+
+/** 设置：全局弹窗，左侧分组导航 + 关键能力就绪灯，右侧聚焦当前配置域 */
 export function SettingsDialog() {
   const open = useAppStore((s) => s.settingsOpen)
   const setOpen = useAppStore((s) => s.setSettingsOpen)
   const targetPane = useAppStore((s) => s.settingsPane)
-  // 默认落「语言模型」（docs/REDESIGN 4.9：小白最常要修的是导演大脑，不是外观）
-  const [pane, setPane] = useState<Pane>('director')
+  const connections = useAppStore((s) => s.connections)
+  const ttsConnections = useAppStore((s) => s.ttsConnections)
+  const director = useAppStore((s) => s.config.director)
+  const [pane, setPane] = useState<ActivePane>('llm')
 
-  // 深链定位（预检「去修复」等）：打开时若指定了栏目就跳过去
+  const llmOk = selectLlmReady(connections, director)
+  const ttsOk = ttsConnections.some((c) => c.ready)
+
   useEffect(() => {
-    if (open && targetPane) setPane(targetPane)
+    if (open && targetPane) setPane(normalizePane(targetPane))
   }, [open, targetPane])
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent
         showCloseButton
-        className="flex h-[min(640px,85vh)] w-[min(880px,calc(100%-2rem))] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
+        className="flex h-[min(680px,86vh)] w-[min(940px,calc(100%-2rem))] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
       >
         <DialogTitle className="sr-only">设置</DialogTitle>
         <div className="flex min-h-0 flex-1">
-          <nav className="flex w-44 shrink-0 flex-col gap-1 border-r bg-muted/40 p-3">
-            <div className="px-2 py-1.5 text-sm font-medium">设置</div>
-            {PANES.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={cn(
-                  'flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm',
-                  pane === item.id ? 'bg-background font-medium shadow-sm' : 'hover:bg-background/70'
-                )}
-                onClick={() => setPane(item.id)}
-              >
-                <item.icon className="size-4 shrink-0" />
-                {item.label}
-              </button>
-            ))}
+          <nav className="flex w-48 shrink-0 flex-col gap-4 border-r bg-muted/35 p-3">
+            <div className="px-2 pt-1 text-sm font-semibold">设置</div>
+            <div className="flex flex-col gap-4">
+              {NAV_GROUPS.map((group) => (
+                <div key={group.title} className="flex flex-col gap-0.5">
+                  <div className="px-2 pb-1 text-[11px] font-medium text-muted-foreground/80">
+                    {group.title}
+                  </div>
+                  {group.items.map((item) => {
+                    const statusDot =
+                      item.id === 'llm'
+                        ? llmOk
+                          ? 'bg-emerald-500'
+                          : 'bg-amber-500'
+                        : item.id === 'tts'
+                          ? ttsOk
+                            ? 'bg-emerald-500'
+                            : 'bg-amber-500'
+                          : null
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={cn(
+                          'flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors',
+                          pane === item.id
+                            ? 'bg-background font-medium text-foreground shadow-xs'
+                            : 'text-muted-foreground hover:bg-background/70 hover:text-foreground'
+                        )}
+                        onClick={() => setPane(item.id)}
+                      >
+                        <item.icon className="size-4 shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                        {statusDot && (
+                          <span
+                            className={cn('ml-auto size-1.5 shrink-0 rounded-full', statusDot)}
+                            title={
+                              item.id === 'llm'
+                                ? llmOk
+                                  ? '导演大脑已就绪'
+                                  : '尚未配好导演模型'
+                                : ttsOk
+                                  ? '语音合成已就绪'
+                                  : '尚未配置语音合成'
+                            }
+                          />
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              ))}
+            </div>
           </nav>
-          <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-5">
+          <div
+            className={cn(
+              'min-h-0 min-w-0 flex-1',
+              pane === 'llm' || pane === 'tts' || pane === 'prompts'
+                ? 'flex flex-col overflow-hidden'
+                : 'overflow-x-hidden overflow-y-auto p-6'
+            )}
+          >
             {pane === 'appearance' && <AppearancePane />}
-            {pane === 'director' && <DirectorSection />}
-            {pane === 'llm' && <div className="max-w-2xl"><LlmSection /></div>}
+            {pane === 'llm' && <LlmSection />}
             {pane === 'prompts' && <PromptsSection />}
-            {pane === 'tts' && <div className="max-w-3xl"><TtsSection /></div>}
-            {pane === 'audioStyle' && <AudioStylePane />}
-            {pane === 'stream' && <div className="max-w-xl"><StreamSection /></div>}
-            {pane === 'comment' && <div className="max-w-xl"><CommentGatewayCard /></div>}
-            {pane === 'mcp' && <div className="max-w-xl"><McpPane /></div>}
-            {pane === 'about' && <div className="max-w-xl"><AboutPane /></div>}
+            {pane === 'tts' && <TtsSection />}
+            {pane === 'stream' && (
+              <div className="max-w-xl">
+                <StreamSection />
+              </div>
+            )}
+            {pane === 'comment' && (
+              <div className="max-w-xl">
+                <CommentGatewayCard />
+              </div>
+            )}
+            {pane === 'mcp' && (
+              <div className="max-w-xl">
+                <McpPane />
+              </div>
+            )}
+            {pane === 'about' && (
+              <div className="max-w-xl">
+                <AboutPane />
+              </div>
+            )}
           </div>
         </div>
       </DialogContent>

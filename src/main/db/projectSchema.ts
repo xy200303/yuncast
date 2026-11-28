@@ -36,6 +36,9 @@ const CONTENT_DDL = `
     enabled_trigger_ids TEXT NOT NULL DEFAULT '[]',
     voice_id TEXT NOT NULL DEFAULT '',
     speaker_voices TEXT NOT NULL DEFAULT '{}',
+    tts_params TEXT NOT NULL DEFAULT '{}',
+    pronunciation_dict TEXT NOT NULL DEFAULT '{}',
+    style_dna TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS session_configs_script ON session_configs(script_id, created_at DESC);

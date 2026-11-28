@@ -1,15 +1,15 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, FolderOpen, FolderSearch, Plus, Trash2 } from 'lucide-react'
+import { ArrowRight, CheckCircle2, CircleAlert, FolderOpen, FolderSearch, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { useAppStore, selectLlmReady } from '@/stores/useAppStore'
 import { useProjectStore } from '@/stores/useProjectStore'
 import { ProjectDeleteDialog } from './ProjectDeleteDialog'
 import type { ProjectRecord } from '../../../shared/types'
 
 /**
  * 没有打开项目时的主区：产品化的启动页——
- * 一个明确的主操作（新建），两个次级入口（打开项目 / 打开文件夹），下面是最近项目的卡片列表。
- * 点最近的一条直接进入，不用先开菜单再找。
+ * 顶部给出 AI 能力就绪轻检查，下面是新建/打开主操作与最近项目卡片列表。
  */
 export function ProjectWelcome({
   onCreate,
@@ -22,6 +22,12 @@ export function ProjectWelcome({
 }) {
   const projects = useProjectStore((s) => s.projects)
   const openProject = useProjectStore((s) => s.open)
+  const connections = useAppStore((s) => s.connections)
+  const director = useAppStore((s) => s.config.director)
+  const ttsConnections = useAppStore((s) => s.ttsConnections)
+  const openSettings = useAppStore((s) => s.openSettings)
+  const llmOk = selectLlmReady(connections, director)
+  const ttsOk = ttsConnections.some((c) => c.ready)
   const [busy, setBusy] = useState('')
   const [deleting, setDeleting] = useState<ProjectRecord | null>(null)
 
@@ -46,10 +52,42 @@ export function ProjectWelcome({
 
   return (
     <div
-      className="flex min-h-0 flex-1 justify-center overflow-y-auto px-6 py-14"
+      className="flex min-h-0 flex-1 justify-center overflow-y-auto px-6 py-12"
       style={{ background: 'radial-gradient(900px 420px at 50% -8%, var(--muted), transparent 70%)' }}
     >
       <div className="w-full max-w-2xl">
+        {/* 前置环境检查：没配好时提前提示，避免填完写稿表单才被打断 */}
+        {(!llmOk || !ttsOk) && (
+          <div className="mb-6 flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/[0.05] px-4 py-2.5 text-[12px]">
+            <CircleAlert className="size-4 shrink-0 text-amber-600" />
+            <span className="text-foreground/85">开始前建议先完成基础配置：</span>
+            <button
+              type="button"
+              onClick={() => openSettings('llm')}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[12px] font-medium transition-colors ${
+                llmOk
+                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                  : 'bg-amber-500/15 text-amber-800 hover:bg-amber-500/25 dark:text-amber-300'
+              }`}
+            >
+              {llmOk && <CheckCircle2 className="size-3" />}
+              语言模型{llmOk ? '已就绪' : '去配置 →'}
+            </button>
+            <button
+              type="button"
+              onClick={() => openSettings('tts')}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[12px] font-medium transition-colors ${
+                ttsOk
+                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                  : 'bg-amber-500/15 text-amber-800 hover:bg-amber-500/25 dark:text-amber-300'
+              }`}
+            >
+              {ttsOk && <CheckCircle2 className="size-3" />}
+              语音合成{ttsOk ? '已就绪' : '去配置 →'}
+            </button>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-2">
           <Button className="h-9 gap-1.5 px-4" onClick={onCreate}>
             <Plus />

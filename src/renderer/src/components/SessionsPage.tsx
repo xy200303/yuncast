@@ -145,36 +145,37 @@ export function SessionsPage() {
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
+      <header className="flex h-11 shrink-0 items-center gap-2 border-b px-4">
         {detailId ? (
-          <Button variant="ghost" size="icon" className="size-7" onClick={() => setDetailId(null)}>
+          <Button variant="ghost" size="icon-sm" className="size-7" onClick={() => setDetailId(null)}>
             <ArrowLeft className="size-4" />
           </Button>
         ) : (
           <History className="size-4 shrink-0 text-primary" />
         )}
-        <h1 className="shrink-0 text-sm font-medium">场次记录</h1>
+        <h1 className="shrink-0 text-[13.5px] font-semibold">场次记录</h1>
         {!detailId && (
           <>
-            <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">每场开播的实际播出、评论与事件留档</p>
+            <span className="text-xs text-muted-foreground">· 共 {sessions.length} 场</span>
             <div className="ml-auto flex items-center gap-2">
-              <Button variant="ghost" size="sm" className="h-8 text-xs" title="重新拉取场次（收播/agent 改动会自动刷新，这里是手动兜底）" onClick={() => void refresh()}>
+              <Button variant="ghost" size="icon-sm" className="size-7" title="刷新场次列表" onClick={() => void refresh()}>
                 <RefreshCw className="size-3.5" />
-                刷新
               </Button>
-              <Select value={programFilter || 'all'} onValueChange={(v) => setProgramFilter(v === 'all' ? '' : v)}>
-                <SelectTrigger className="h-8 w-44">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部节目</SelectItem>
-                  {programs.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              {programs.length > 1 && (
+                <Select value={programFilter || 'all'} onValueChange={(v) => setProgramFilter(v === 'all' ? '' : v)}>
+                  <SelectTrigger className="h-7 w-40 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部节目</SelectItem>
+                    {programs.map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
             </div>
           </>
         )}
@@ -187,7 +188,7 @@ export function SessionsPage() {
           {sessions.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 text-muted-foreground">
               <History className="size-8 opacity-40" />
-              <p className="text-sm">还没有场次。开播一场节目后，这里会记下整场的播出与互动</p>
+              <p className="text-sm">还没有播出记录，开播一场后会自动保存在这里</p>
             </div>
           ) : (
             <div className="flex flex-col gap-2">
@@ -196,11 +197,9 @@ export function SessionsPage() {
                   key={session.id}
                   role="button"
                   tabIndex={0}
-                  className="cursor-pointer rounded-lg border bg-card px-3 py-2.5 transition-colors hover:border-primary/40"
+                  className="group cursor-pointer rounded-xl border bg-card px-4 py-3 transition-colors hover:border-primary/40 hover:bg-muted/20"
                   onClick={() => setDetailId(session.id)}
                   onKeyDown={(e) => {
-                    // 卡片里嵌着删除按钮，套成真 button 会形成按钮嵌套（非法 HTML、键盘焦点会串）；
-                    // target 判等是为了不让删除按钮上的 Enter/Space 冒泡上来把详情也打开
                     if (e.target !== e.currentTarget) return
                     if (e.key !== 'Enter' && e.key !== ' ') return
                     e.preventDefault()
@@ -208,7 +207,7 @@ export function SessionsPage() {
                   }}
                 >
                   <div className="flex items-center gap-2">
-                    <span className="min-w-0 truncate text-[13px] font-medium">{session.programName || '未命名节目'}</span>
+                    <span className="min-w-0 truncate text-[13.5px] font-medium">{session.programName || '未命名节目'}</span>
                     <Badge variant={session.endedAt ? 'secondary' : 'default'}>
                       {END_REASON_LABEL[session.endReason]}
                     </Badge>
@@ -216,16 +215,14 @@ export function SessionsPage() {
                       {formatTime(session.startedAt)} · {formatDuration(session.startedAt, session.endedAt)}
                     </span>
                   </div>
-                  <div className="mt-1 text-xs text-muted-foreground">
-                  </div>
                   <div className="mt-1.5 flex items-center gap-3 text-xs text-muted-foreground">
-                    <span>播出 {session.stats.played} 条</span>
+                    <span>播出 {session.stats.played} 段</span>
                     <span>评论 {session.stats.comments} 条</span>
                     <span>回复 {session.stats.replies} 条</span>
                     <Button
                       variant="ghost"
-                      size="icon"
-                      className="ml-auto size-7 text-muted-foreground hover:text-destructive"
+                      size="icon-sm"
+                      className="ml-auto size-7 text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
                       title="删除场次"
                       onClick={(e) => {
                         e.stopPropagation()

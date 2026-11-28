@@ -44,6 +44,8 @@ export const IPC = {
   ttsTest: 'tts:test',
   /** 用表单里还没保存的值测合成（新建接入不必先保存）：入参是完整表单，主进程不查库 */
   ttsTestInput: 'tts:test-input',
+  /** 实时从服务商接口拉取远端可用音色列表（MiniMax / Fish Audio / ElevenLabs） */
+  ttsListRemoteVoices: 'tts:list-remote-voices',
   /** 语音合成的供应商接入（设置 → 语音合成）：一家可多条，合成时按音色路由到接入 + 模型 */
   ttsConnectionList: 'tts:connection-list',
   ttsConnectionSave: 'tts:connection-save',
@@ -57,6 +59,8 @@ export const IPC = {
   modelTest: 'model:test',
   /** 用表单里还没保存的值测连通（新建接入不必先保存）：入参是完整表单，主进程不查库 */
   modelTestInput: 'model:test-input',
+  /** 用表单当前配置拉取远端可用模型清单（/models） */
+  modelFetchModels: 'model:fetch-models',
   /** 服务商能力与配置字段清单（设置页据此动态渲染表单） */
   providersLlmList: 'providers:llm-list',
   /** 语音合成服务商清单（能力位 + 配置字段，设置页与音色选择都用它） */
@@ -136,6 +140,8 @@ export const IPC = {
   voiceUploadSample: 'voice:upload-sample',
   /** 把本地样本传到临时文件站换公网直链（百炼复刻只收 URL） */
   voiceUploadTemp: 'voice:upload-temp',
+  /** 从一段参考音频提取说话风格指令与语速/音调建议（首页一键复刻用） */
+  voiceAnalyzeStyle: 'voice:analyze-style',
   /** 用该音色合成一句固定文案试听（用该音色自己那家的接入，那条接入没配就返回中文错误） */
   voicePreview: 'voice:preview',
   /** 编辑音色：改名 / 风格指令（平台侧的复刻音色标识不动） */
@@ -254,6 +260,8 @@ export const IPC = {
   draftUnitClearAudio: 'draft-unit:clear-audio',
   /** 单独合成一段（卡片上的「单独合成」） */
   draftUnitSynthesize: 'draft-unit:synthesize',
+  /** 单卡一键口语润色（更口语 / 更松弛 / 更精简 / 加自然停顿） */
+  draftUnitPolish: 'draft-unit:polish',
   /** 批量预合成（异步，进度走 draftUnitEvent） */
   /** main → renderer：单条话术状态变化（预合成进度） */
   draftUnitEvent: 'draft-unit:event',

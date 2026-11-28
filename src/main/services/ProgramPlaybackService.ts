@@ -81,12 +81,16 @@ export class ProgramPlaybackService {
   configureSession(input: SessionConfigInput): { ok: true; config: SessionConfig } | { ok: false; error: string } {
     const program = this.storage.programList().find((item) => item.id === input.programId)
     if (!program) return { ok: false, error: '节目不存在' }
+    const prev = this.storage.sessionConfigLatest(input.programId)
     const voiceId = (input.voiceId ?? '').trim()
-    if (!voiceId) return { ok: false, error: '本场还没选音色' }
-    try {
-      this.tts.routeForVoice(voiceId)
-    } catch {
-      return { ok: false, error: `音色不可用：${voiceId}` }
+    // 写稿阶段不强求先选音色；只有在真正填了音色时才校验路由可用，
+    // 批量合成与开播预检（preflight / produceAudio）仍会强校验本场音色。
+    if (voiceId) {
+      try {
+        this.tts.routeForVoice(voiceId)
+      } catch {
+        return { ok: false, error: `音色不可用：${voiceId}` }
+      }
     }
     const knownTriggers = new Set(this.storage.triggerList().map((item) => item.id))
     const triggerIds = [...new Set((input.enabledTriggerIds ?? []).map((id) => id.trim()).filter(Boolean))]
@@ -100,6 +104,25 @@ export class ProgramPlaybackService {
       createdAt: Date.now()
     }
     this.storage.sessionConfigSave(config)
+    // 更换本场默认音色时，清理旧稿件上被写死的旧默认音色或失败音色，让它们跟随新选的本场默认音色
+    if (voiceId) {
+      const prevVoice = (prev?.voiceId ?? '').trim()
+      const units = this.storage.draftUnitList(input.programId)
+      for (const unit of units) {
+        const unitVoice = (unit.voiceId ?? '').trim()
+        const staleDefault = prevVoice && unitVoice === prevVoice && prevVoice !== voiceId
+        const failedWithOldVoice = unit.status === 'failed' && unitVoice && unitVoice !== voiceId
+        if (staleDefault || failedWithOldVoice) {
+          this.storage.draftUnitSave({
+            ...unit,
+            voiceId: '',
+            status: unit.status === 'failed' ? 'pending' : unit.status,
+            error: unit.status === 'failed' ? undefined : unit.error
+          })
+        }
+      }
+      this.pool.rebindFailedVoice(input.programId, voiceId)
+    }
     return { ok: true, config }
   }
 

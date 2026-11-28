@@ -120,9 +120,8 @@ export const sceneTools = [
     risk: 'write',
     expose: { agent: true, mcp: true },
     description:
-      '给本场编排加一场景：节目没绑编排时自动建一本你自编的编排并绑上。你自己编排直播结构用——' +
-      '先想清楚这场直播分几幕（开场留人/痛点/讲解/互动/催单/收尾），逐场建好，再按场景用 draft_write 写稿或播讲。position 省略 = 追加到末尾。' +
-      '副作用：提词器刷新。返回最新场景序列。',
+      '给本场编排加一个场景（还没有编排时会自动建好）。按内容自然逻辑分 1~4 场即可（如引子/核心聊点/对比或案例/互动收束），小场次不用硬凑多幕。' +
+      '建完后用返回里的 sceneId 调 draft_write 写稿。position 省略 = 追加到末尾。',
     parameters: Type.Object({
       title: Type.String({ description: '场景名，比如「痛点共鸣」「催单收尾」' }),
       goal: Type.String({ description: '这场要达成什么，一句话' }),
@@ -214,7 +213,7 @@ export const sceneTools = [
     risk: 'write',
     expose: { agent: true, mcp: true },
     description:
-      '调整编排场景顺序：sceneIds 必须恰好包含全部场景 id 的一个排列（先用 script_get 拿当前场景列表）。只调顺序，场景内容不动。' +
+      '调整编排场景顺序：sceneIds 必须恰好包含全部场景 id 的一个排列（先用 scene_list 拿当前场景列表）。只调顺序，场景内容不动。' +
       '返回排完的新顺序列表。',
     parameters: Type.Object({
       programId: Type.Optional(Type.String({ description: '哪个节目的编排（program_list 拿）；不传 = 当前节目' })),

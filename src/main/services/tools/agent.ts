@@ -31,21 +31,20 @@ function askConfirm(ctx: ToolCtx, summary: string): string {
 export const agentTools = [
   defineTool({
     name: 'ask_director',
-    label: '请示导演',
+    label: '询问用户',
     domain: 'agent',
     risk: 'write',
     expose: { agent: true },
     description:
-      '需要人拍板时问导演：指令有歧义（「把报价改一下」但本场有两个商品）、场景该推进还是循环、观众追问知识库没有的参数、准备做超出知识库的承诺。' +
-      '副作用：在对话面板给导演发一张确认卡。问完立刻按 defaultAction 继续播，不要停下等回答——导演的回答会作为新指令进来。' +
-      '不许问的（自己定）：回哪条评论、要不要插播、冷场怎么救、语气怎么调。返回已请示的确认文案。',
+      '需要用户（真人场控）拍板时发一张快捷确认卡：指令有歧义、缺少必须报出的硬性价格/规则、或准备做超出资料库的承诺时使用。' +
+      '问完立刻按 defaultAction 继续推进，不要干等；回哪条评论、冷场怎么救、语气怎么调由你自己决定，不用请示。',
     parameters: Type.Object({
-      question: Type.String({ description: '要请示的问题，一两句话，说清背景' }),
+      question: Type.String({ description: '要问用户的问题，一两句话说清背景' }),
       options: Type.Optional(
-        Type.Array(Type.String(), { description: '给导演的快捷选项（2-3 个），导演点一下就能答' })
+        Type.Array(Type.String(), { description: '给用户的快捷选项（2~3 个），点一下就能回复' })
       ),
-      timeoutSec: Type.Optional(Type.Number({ description: '等多久没答就算过期，默认 60 秒' })),
-      defaultAction: Type.Optional(Type.String({ description: '没等到回答时你按什么继续，比如「先含糊带过」' }))
+      timeoutSec: Type.Optional(Type.Number({ description: '等多久未答自动按默认策略，默认 60 秒' })),
+      defaultAction: Type.Optional(Type.String({ description: '没等到回复时的默认处理，如「先含糊带过」' }))
     }),
     handler: (ctx, params) => {
       const timeoutSec = Math.min(Math.max(Math.round(params.timeoutSec ?? 60), 10), 600)

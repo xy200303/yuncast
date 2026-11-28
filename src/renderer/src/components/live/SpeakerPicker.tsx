@@ -9,10 +9,8 @@ const DEFAULT_VALUE = '__default__'
 const MORE_VALUE = '__more__'
 
 /**
- * 音色选择：一个下拉就够了。默认档 + 音色库里已就绪的克隆音色；
- * 系统音色 / 手动 ID 收成下拉里的「其他音色…」，选中时才展开三段式选择器。
- *
- * 值仍是可直接路由的 voiceType——名字只是入口，存进库里的是能合成的那串。
+ * 音色选择：快捷下拉（本场默认 + 音色库克隆音色）+ 「其他音色…」展开三段式选择器。
+ * 注意：三段式选择器在切换服务商 / 模型 / 手动输入时会触发 onPick('')，绝不能因此把面板自动收起！
  */
 export function SpeakerPicker({
   value,
@@ -31,7 +29,7 @@ export function SpeakerPicker({
   const [advanced, setAdvanced] = useState(false)
   const ready = voices.filter((voice) => voice.status === 'ready' && voice.voiceType)
 
-  // 当前值不在克隆音色里（系统音色 / 手动 ID / 已被删）：也要在下拉里有名字可显示
+  // 当前值不在克隆音色里（系统音色 / 云端音色 / 手动 ID）：在下拉里显示真实名称
   const cloneHit = ready.some((voice) => voice.voiceType === value)
   const currentLabel =
     value && !cloneHit ? voiceRouteSummary(voices, providers, connections, value).voiceName || value : ''
@@ -50,7 +48,7 @@ export function SpeakerPicker({
   return (
     <div className="flex flex-col gap-2">
       <Select value={selected} onValueChange={handleChange}>
-        <SelectTrigger className="h-9">
+        <SelectTrigger className="h-9 w-full">
           <SelectValue placeholder={placeholder} />
         </SelectTrigger>
         <SelectContent>
@@ -61,19 +59,33 @@ export function SpeakerPicker({
             </SelectItem>
           ))}
           {currentLabel && <SelectItem value={value}>{currentLabel}</SelectItem>}
-          <SelectItem value={MORE_VALUE}>其他音色（系统音色 / 手动 ID）…</SelectItem>
+          <SelectItem value={MORE_VALUE}>其他音色（系统 / 云端 / 手动 ID）…</SelectItem>
         </SelectContent>
       </Select>
       {advanced && (
-        <div className="rounded-lg border p-2">
+        <div className="space-y-2 rounded-lg border bg-muted/20 p-3">
           <UnifiedVoicePicker
-            voiceId={cloneHit ? value : ''}
+            voiceId={value}
             onPick={(next) => {
+              // 切换服务商/模型/点击手动输入时 onPick('') 仅更新值，保持选择器展开不闪退
               onChange(next)
-              setAdvanced(false)
             }}
             placeholder={placeholder}
           />
+          <div className="flex items-center justify-between text-[11.5px] text-muted-foreground">
+            <span>
+              {value
+                ? `当前已选：${voiceRouteSummary(voices, providers, connections, value).voiceName || value}`
+                : '请选择服务商、模型与音色'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setAdvanced(false)}
+              className="text-primary hover:underline"
+            >
+              完成收起
+            </button>
+          </div>
         </div>
       )}
     </div>

@@ -360,8 +360,9 @@ export class VoiceService {
     connection: TtsConnection
   ): Promise<string> {
     const workspaceId = String(connection.params.workspaceId ?? '')
+    const region = String(connection.params.region ?? '').trim() || 'cn-beijing'
     const apiKey = String(connection.params.apiKey ?? '')
-    const res = await fetch(`https://${workspaceId}${MAAS_BASE}${MAAS_CLONE_PATH}`, {
+    const res = await fetch(`https://${workspaceId}.${region}.maas.aliyuncs.com/api/v1${MAAS_CLONE_PATH}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

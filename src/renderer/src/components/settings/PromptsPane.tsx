@@ -70,18 +70,18 @@ export function PromptsSection() {
   }
 
   return (
-    <section className="flex flex-col">
-      <p className="mb-3 text-xs text-muted-foreground">
+    <section className="flex min-h-0 flex-1 flex-col p-6">
+      <p className="mb-3 shrink-0 pr-8 text-xs text-muted-foreground">
         导演的提示词模板，{'{{变量名}}'} 为占位；改完保存，重开会话后生效。
       </p>
-      <div className="flex min-w-0 gap-3">
-        <div className="flex w-44 shrink-0 flex-col gap-1 overflow-y-auto pr-1" style={{ maxHeight: 420 }}>
+      <div className="flex min-h-0 min-w-0 flex-1 gap-3">
+        <div className="flex min-h-0 w-44 shrink-0 flex-col gap-1 overflow-y-auto pr-1">
           {templates.map((item) => (
             <button
               key={item.key}
               type="button"
               className={cn(
-                'rounded-lg border px-2.5 py-2 text-left',
+                'rounded-lg border px-2.5 py-2 text-left transition-colors',
                 selectedKey === item.key ? 'bg-accent/60 font-medium' : 'hover:bg-muted/60'
               )}
               onClick={() => select(item)}
@@ -98,8 +98,8 @@ export function PromptsSection() {
           ))}
         </div>
         {selected ? (
-          <div className="flex min-w-0 flex-1 flex-col rounded-lg border bg-card p-3">
-            <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border bg-card p-3">
+            <div className="mb-2 flex shrink-0 flex-wrap items-start justify-between gap-2">
               <p className="min-w-0 flex-1 text-xs leading-5 text-muted-foreground">{selected.description}</p>
               <div className="flex shrink-0 gap-2">
                 <Button
@@ -118,7 +118,7 @@ export function PromptsSection() {
               </div>
             </div>
             <Textarea
-              className="h-[340px] resize-none font-mono text-xs leading-5"
+              className="min-h-0 flex-1 resize-none font-mono text-xs leading-5"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               spellCheck={false}

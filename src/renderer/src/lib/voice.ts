@@ -1,11 +1,27 @@
 import {
   TTS_PROVIDER_SHORT,
+  type RemoteTtsVoice,
   type TtsConnectionSafe,
   type TtsModelSpec,
   type TtsProvider,
   type VoiceRecord
 } from '../../../shared/types'
 import { parseManualVoice } from '../../../shared/voiceProvider'
+
+/** 渲染层远端动态音色名称缓存（按 connectionId → voiceId → name），供顶栏/卡片/状态栏显示真实音色名 */
+const remoteVoiceNameCache = new Map<string, Map<string, string>>()
+
+export function rememberRemoteVoices(connectionId: string, voices: RemoteTtsVoice[]): void {
+  const map = remoteVoiceNameCache.get(connectionId) ?? new Map<string, string>()
+  for (const v of voices) {
+    if (v.id && v.name) map.set(v.id, v.name)
+  }
+  remoteVoiceNameCache.set(connectionId, map)
+}
+
+export function lookupRemoteVoiceName(connectionId: string, voiceId: string): string | undefined {
+  return remoteVoiceNameCache.get(connectionId)?.get(voiceId)
+}
 
 // ---------- 模型目录（manifest 驱动：音色严格绑定模型，选音色即隐含选模型） ----------
 
@@ -181,22 +197,27 @@ export function voiceRouteSummary(
   const manual = parseManualVoice(id)
   if (manual) {
     const connection = connections.find((item) => item.id === manual.connectionId)
-    const short = manual.voice.length > 12 ? `${manual.voice.slice(0, 12)}…` : manual.voice
+    const short = manual.voice.length > 14 ? `${manual.voice.slice(0, 14)}…` : manual.voice
+    const remoteName = lookupRemoteVoiceName(manual.connectionId, manual.voice)
     if (!connection) {
       return {
-        voiceName: `手动 ID · ${short}`,
+        voiceName: remoteName ?? `自定义 · ${short}`,
         providerShort: '',
         broken: '这个音色挂的语音接入已经删除了：到音色库重选一次音色',
         modelSpec: null
       }
     }
+    const spec = specOf(connection.providerId, manual.modelId)
+    const catalogName = spec?.voices
+      .flatMap((g) => g.voices)
+      .find((v) => v.id === manual.voice)?.name
     return {
-      voiceName: `手动 ID · ${short}`,
+      voiceName: remoteName ?? catalogName ?? short,
       providerShort: TTS_PROVIDER_SHORT[connection.providerId],
       broken: connection.usableModels.includes(manual.modelId)
         ? null
         : `接入「${connection.name}」没启用这个模型（或缺业务空间 ID）：到设置 → 语音合成处理`,
-      modelSpec: specOf(connection.providerId, manual.modelId)
+      modelSpec: spec
     }
   }
   const catalog = flattenModelCatalog(manifests)

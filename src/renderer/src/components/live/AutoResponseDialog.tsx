@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
+import { Loader2, WandSparkles } from 'lucide-react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { AutoResponsePicker } from './AutoResponsePicker'
 import type { Program, SessionConfig } from '../../../../shared/types'
 
 /**
- * 自动响应配置弹窗（本场唯一的互动接线入口，播出中也能开）。
- * 用弹窗而不是侧边抽屉：它只有一件事，看完就关，不占版面也不跟主区的卡片流抢位置。
+ * 自动响应配置弹窗（本场唯一的互动接线入口，播出中实时生效）。
  */
 export function AutoResponseDialog({
   open,
@@ -20,7 +20,6 @@ export function AutoResponseDialog({
   session: SessionConfig | null
   onSessionSaved: (session: SessionConfig) => void
 }) {
-  /** 互动开关不依赖播放状态：没有本场配置就现建一条，打开弹窗立刻可调 */
   const ensuring = useRef(false)
   const [ensureFailed, setEnsureFailed] = useState(false)
   useEffect(() => {
@@ -42,22 +41,30 @@ export function AutoResponseDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle className="text-[15px]">自动响应</DialogTitle>
-          <p className="text-[12px] leading-relaxed text-muted-foreground">
-            决定哪些直播间动态交给导演。实际收到的评论/礼物/系统通知在主区「事件流」里看；改完立刻生效，播出中也能调。
+      <DialogContent className="flex w-[460px] max-w-[94vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-[460px]">
+        <DialogHeader className="shrink-0 border-b px-6 pt-5 pb-3.5 pr-12">
+          <DialogTitle className="flex items-center gap-2 text-[15px]">
+            <WandSparkles className="size-4 text-primary" />
+            自动响应
+          </DialogTitle>
+          <p className="mt-0.5 text-[12px] text-muted-foreground">
+            设置哪些直播间互动交给导演处理，修改立即生效，播出中可随时调整。
           </p>
         </DialogHeader>
-        {!program ? (
-          <p className="text-xs text-muted-foreground">先打开一个项目，再配置自动响应。</p>
-        ) : session ? (
-          <AutoResponsePicker programId={program.id} session={session} onSaved={onSessionSaved} />
-        ) : ensureFailed ? (
-          <p className="text-xs text-muted-foreground">没能准备本场开关：关掉重开再试。</p>
-        ) : (
-          <p className="text-xs text-muted-foreground">正在准备本场开关…</p>
-        )}
+        <div className="px-6 py-5">
+          {!program ? (
+            <p className="py-4 text-center text-xs text-muted-foreground">先打开一个项目，再配置自动响应。</p>
+          ) : session ? (
+            <AutoResponsePicker programId={program.id} session={session} onSaved={onSessionSaved} />
+          ) : ensureFailed ? (
+            <p className="py-4 text-center text-xs text-destructive">没能加载本场开关，请关闭后重试。</p>
+          ) : (
+            <div className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" />
+              正在加载配置…
+            </div>
+          )}
+        </div>
       </DialogContent>
     </Dialog>
   )

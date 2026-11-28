@@ -24,6 +24,7 @@ import type { TtsService } from './TtsService'
 import type { ScriptService } from './ScriptService'
 import { findTtsCatalogVoice, ttsModelCapabilities } from './providers/registry'
 import { getFfmpegPath } from './stream/ffmpeg/bin'
+import { concatDialogueWithOverlap } from './audio/voicePolish'
 import { listAudioUnits, narrativeOrder, resolveDraftVoice, type AudioUnit } from './programUnits'
 
 /** 外部音频允许导入的格式（与克隆样本的交集一致） */
@@ -312,7 +313,14 @@ export class DraftUnitService {
   async synthesizeOne(
     id: string,
     voice?: string,
-    overrides?: { delivery?: string; rate?: number; pitch?: number; speaker?: string }
+    overrides?: {
+      delivery?: string
+      rate?: number
+      pitch?: number
+      emotion?: string
+      ttsParams?: Record<string, string | number>
+      speaker?: string
+    }
   ): Promise<{ ok: boolean; error?: string }> {
     const found = this.storage.draftUnitGet(id)
     if (!found) return { ok: false, error: '底稿不存在' }
@@ -336,7 +344,13 @@ export class DraftUnitService {
     this.storage.draftUnitSetAudio(unit.id, 'synthesizing', unit.audioPath)
     this.onEvent?.({ ...unit, status: 'synthesizing' })
     try {
-      const path = await this.synthesizeWithRetry(unit, resolved, this.storage.getConfig().tts.synthRetries)
+      const path = await this.synthesizeWithRetry(
+        unit,
+        resolved,
+        this.storage.getConfig().tts.synthRetries,
+        undefined,
+        overrides ? { emotion: overrides.emotion, ttsParams: overrides.ttsParams } : undefined
+      )
       this.storage.draftUnitSetAudio(unit.id, 'ready', path, undefined, resolved)
       this.onEvent?.({ ...unit, status: 'ready', audioPath: path, synthVoice: resolved })
       return { ok: true }
@@ -803,9 +817,20 @@ export class DraftUnitService {
       }
     }
     try {
-      // 整章拼接：产物落暂存区 → 搬进项目 audio/（同内容去重）
+      // 整章拼接：多角色对谈优先启用 130ms 自然微重叠（像真人抢话接话），失败无缝回退普通拼接
       const staged = this.files.tmpPath(`scene-${unit.id}-${unit.fingerprint}.mp3`)
-      const concatPath = await this.concatAudioFiles(segmentPaths, staged)
+      const distinctSpeakers = new Set(unit.draftUnits.map((u) => (u.speaker ?? '').trim()).filter(Boolean))
+      let concatPath = staged
+      const usedOverlap =
+        segmentPaths.length >= 2 &&
+        distinctSpeakers.size >= 2 &&
+        (await concatDialogueWithOverlap(
+          segmentPaths.map((p, idx) => ({ path: p, speaker: unit.draftUnits[idx]?.speaker })),
+          staged
+        ))
+      if (!usedOverlap) {
+        concatPath = await this.concatAudioFiles(segmentPaths, staged)
+      }
       const put = await this.files.put(concatPath, 'audio', 'mp3')
       return put.path
     } catch (error) {
@@ -1090,7 +1115,8 @@ export class DraftUnitService {
     u: DraftUnit,
     voice: string,
     retries: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    extraPerf?: { emotion?: string; ttsParams?: Record<string, string | number> }
   ): Promise<string> {
     const hardError = (message: string) => /401|403|鉴权|凭据|invalid|unauthorized|forbidden/i.test(message)
     let lastError: unknown
@@ -1101,11 +1127,13 @@ export class DraftUnitService {
         await new Promise((resolve) => setTimeout(resolve, 2000 * attempt))
       }
       try {
-        // delivery（agent 写的表演指示）+ 语速/音调随这次合成发出去——演法真正落到声音上
+        // delivery（agent 写的表演指示）+ 语速/音调/高级参数随这次合成发出去——演法真正落到声音上
         return await this.tts.synthesize(`draftUnit-${u.id}`, u.text, voice || undefined, signal, {
           instruction: u.delivery || undefined,
           rate: u.rate,
-          pitch: u.pitch
+          pitch: u.pitch,
+          emotion: extraPerf?.emotion,
+          ttsParams: extraPerf?.ttsParams
         }, u.programId)
       } catch (error) {
         lastError = error

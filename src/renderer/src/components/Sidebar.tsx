@@ -14,7 +14,7 @@ import { useSidebar } from '@/components/ui/sidebar'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
-import { useAppStore, type NavPage } from '../stores/useAppStore'
+import { useAppStore, selectLlmReady, type NavPage } from '../stores/useAppStore'
 
 const drag = { WebkitAppRegion: 'drag' } as CSSProperties
 const noDrag = { WebkitAppRegion: 'no-drag' } as CSSProperties
@@ -24,7 +24,7 @@ const noDrag = { WebkitAppRegion: 'no-drag' } as CSSProperties
  *   项目  —— 直播台（内容 + 播出）
  *   全局  —— 音色库（跨项目复用的 TTS 资源）
  *   数据  —— 场次记录、统计
- * 项目入口只在顶部菜单「项目」里：新建 / 打开 / 切换。
+ * 项目入口只在顶部菜单「项目」与工作台顶栏切换器里：新建 / 打开 / 切换。
  */
 export const NAV_ITEMS: { id: NavPage; label: string; icon: LucideIcon; section: string }[] = [
   { id: 'live', label: '直播台', icon: Radio, section: '项目' },
@@ -36,19 +36,25 @@ export const NAV_ITEMS: { id: NavPage; label: string; icon: LucideIcon; section:
 /**
  * 应用侧边栏。不用 shadcn Sidebar 的 fixed 布局：
  * 那一层会和文档流占位各画一次，在 Electron 里左边会露出重影。
- * 收纳状态仍走 SidebarProvider（w-64 ↔ w-12）。
+ * 收纳状态仍走 SidebarProvider（w-[196px] ↔ w-12）。
  */
 export function AppSidebar() {
   const { state, toggleSidebar } = useSidebar()
   const collapsed = state === 'collapsed'
   const page = useAppStore((s) => s.page)
   const setPage = useAppStore((s) => s.setPage)
+  const connections = useAppStore((s) => s.connections)
+  const director = useAppStore((s) => s.config.director)
+  const ttsConnections = useAppStore((s) => s.ttsConnections)
+  const llmOk = selectLlmReady(connections, director)
+  const ttsOk = ttsConnections.some((c) => c.ready)
+  const needsSetup = !llmOk || !ttsOk
 
   return (
     <div
       className={cn(
         'flex h-full shrink-0 flex-col overflow-hidden border-r bg-sidebar text-sidebar-foreground transition-[width] duration-200',
-        collapsed ? 'w-12 min-w-12 max-w-12' : 'w-64 min-w-64 max-w-64'
+        collapsed ? 'w-12 min-w-12 max-w-12' : 'w-[196px] min-w-[196px] max-w-[196px]'
       )}
     >
       {/* 顶行：和菜单栏同高（h-9），整行可拖 */}
@@ -59,8 +65,9 @@ export function AppSidebar() {
         {!collapsed && (
           <>
             <img src={logoUrl} alt={BRAND_NAME_ZH} className="size-5 shrink-0" />
-            <span className="min-w-0 flex-1 truncate text-sm font-semibold">
-              {BRAND_NAME_ZH} <span className="text-xs font-normal text-muted-foreground">{BRAND_NAME_EN}</span>
+            <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold">
+              {BRAND_NAME_ZH}
+              <span className="ml-1 text-[11px] font-normal text-muted-foreground">{BRAND_NAME_EN}</span>
             </span>
           </>
         )}
@@ -76,7 +83,7 @@ export function AppSidebar() {
       </div>
 
       {/* 图标导航 */}
-      <nav className={cn('flex min-h-0 flex-1 flex-col gap-1 py-3', collapsed ? 'items-center px-1' : 'px-2.5')}>
+      <nav className={cn('flex min-h-0 flex-1 flex-col gap-0.5 py-2.5', collapsed ? 'items-center px-1' : 'px-2')}>
         {NAV_ITEMS.map((item, index) => {
           const Icon = item.icon
           const active = page === item.id
@@ -87,21 +94,21 @@ export function AppSidebar() {
               variant={active ? 'secondary' : 'ghost'}
               size={collapsed ? 'icon' : 'default'}
               className={cn(
-                !collapsed && 'h-10 w-full justify-start gap-2.5 px-3 text-sm',
-                collapsed && 'h-10 w-10',
-                active && 'text-primary'
+                !collapsed && 'h-9 w-full justify-start gap-2.5 px-2.5 text-[13px]',
+                collapsed && 'h-9 w-9',
+                active && 'font-medium text-primary'
               )}
               onClick={() => setPage(item.id)}
             >
-              <Icon className={collapsed ? 'size-5' : 'size-[18px]'} />
+              <Icon className={collapsed ? 'size-[18px]' : 'size-4'} />
               {!collapsed && <span className="truncate">{item.label}</span>}
             </Button>
           )
           if (!collapsed) {
             return (
-              <div key={item.id} className="flex flex-col gap-1">
+              <div key={item.id} className="flex flex-col gap-0.5">
                 {showSection && index > 0 && (
-                  <p className="mt-2 px-3 text-[11px] text-muted-foreground">{item.section}</p>
+                  <p className="mt-2.5 mb-0.5 px-2.5 text-[10.5px] text-muted-foreground/75">{item.section}</p>
                 )}
                 {button}
               </div>
@@ -120,24 +127,39 @@ export function AppSidebar() {
       </nav>
 
       {/* 底部：设置入口（弹窗，不占页面流） */}
-      <div className={cn('shrink-0 border-t p-2.5', collapsed && 'flex justify-center px-1')}>
+      <div className={cn('shrink-0 border-t p-2', collapsed && 'flex justify-center px-1')}>
         {(() => {
           const button = (
             <Button
               variant="ghost"
               size={collapsed ? 'icon' : 'default'}
-              className={cn(!collapsed && 'h-10 w-full justify-start gap-2.5 px-3 text-sm', collapsed && 'h-10 w-10')}
-              onClick={() => useAppStore.getState().setSettingsOpen(true)}
+              className={cn(
+                'relative',
+                !collapsed && 'h-9 w-full justify-start gap-2.5 px-2.5 text-[13px]',
+                collapsed && 'h-9 w-9'
+              )}
+              onClick={() => useAppStore.getState().openSettings(llmOk ? (ttsOk ? undefined : 'tts') : 'llm')}
             >
-              <Settings className={collapsed ? 'size-5' : 'size-[18px]'} />
-              {!collapsed && <span>设置</span>}
+              <Settings className={collapsed ? 'size-[18px]' : 'size-4'} />
+              {!collapsed && <span className="flex-1 text-left">设置</span>}
+              {needsSetup && (
+                <span
+                  className={cn(
+                    'size-2 rounded-full bg-amber-500',
+                    collapsed && 'absolute top-1.5 right-1.5'
+                  )}
+                  title={!llmOk ? '尚未配置语言模型' : '尚未配置语音合成'}
+                />
+              )}
             </Button>
           )
           if (!collapsed) return button
           return (
             <Tooltip>
               <TooltipTrigger asChild>{button}</TooltipTrigger>
-              <TooltipContent side="right">设置</TooltipContent>
+              <TooltipContent side="right">
+                {needsSetup ? '设置（有未完成的 AI 配置）' : '设置'}
+              </TooltipContent>
             </Tooltip>
           )
         })()}

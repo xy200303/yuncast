@@ -10,6 +10,10 @@ interface ProjectState {
   projects: ProjectRecord[]
   current: ProjectRecord | null
   loading: boolean
+  createDialogOpen: boolean
+  switchDialogOpen: boolean
+  setCreateDialogOpen: (open: boolean) => void
+  setSwitchDialogOpen: (open: boolean) => void
   refresh: () => Promise<void>
   create: (name: string, dir?: string) => Promise<ProjectRecord | null>
   open: (id: string) => Promise<ProjectRecord | null>
@@ -22,6 +26,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   projects: [],
   current: null,
   loading: false,
+  createDialogOpen: false,
+  switchDialogOpen: false,
+  setCreateDialogOpen: (createDialogOpen) => set({ createDialogOpen }),
+  setSwitchDialogOpen: (switchDialogOpen) => set({ switchDialogOpen }),
 
   refresh: async () => {
     set({ loading: true })

@@ -14,6 +14,8 @@ import {
   type ModelConnectionSafe,
   type PartialDeep,
   type PoolSnapshot,
+  type RemoteTtsVoice,
+  type RemoteTtsVoicesResult,
   type TtsConnectionSafe,
   type VoiceRecord,
   type StreamStats
@@ -25,11 +27,13 @@ import {
   resolveAppTheme,
   type ResolvedAppTheme
 } from '../theme/applyAppearance'
+import { rememberRemoteVoices } from '../lib/voice'
 
 /** 项目工作区的导航页（设置是全局弹窗，不在页面流里）。key 同时用作路由和 store 状态。 */
 export const NAV_PAGES = ['live', 'voices', 'sessions', 'stats'] as const
 export type NavPage = (typeof NAV_PAGES)[number]
 export type AgentPanelMode = 'floating' | 'docked' | 'minimized'
+export type AgentPanelTab = 'director' | 'interaction'
 export type SettingsPaneId =
   | 'appearance'
   | 'director'
@@ -71,10 +75,12 @@ interface AppState {
 
 
   agentPanelMode: AgentPanelMode
+  agentPanelTab: AgentPanelTab
   agentPanelContext: AgentPanelContext | null
   agentPanelWidth: number
   setAgentPanelMode: (mode: AgentPanelMode) => void
-  openAgentPanel: (context?: AgentPanelContext) => void
+  setAgentPanelTab: (tab: AgentPanelTab) => void
+  openAgentPanel: (context?: AgentPanelContext, tab?: AgentPanelTab) => void
   setAgentPanelContext: (context: AgentPanelContext | null) => void
   setAgentPanelWidth: (width: number) => void
 
@@ -124,6 +130,9 @@ interface AppState {
   ttsProviders: TtsProviderManifest[]
   /** 语音合成的供应商接入（一家一条）：音色提示、筛选标记都按「这条接入在不在」判断 */
   ttsConnections: TtsConnectionSafe[]
+  /** 支持动态拉取的 TTS 接入（MiniMax / Fish Audio / ElevenLabs）实时远端音色缓存 */
+  remoteVoicesByConn: Record<string, RemoteTtsVoice[]>
+  fetchRemoteVoices: (connectionId: string, query?: string) => Promise<RemoteTtsVoicesResult>
   /** 导演配置（展示用：状态栏的 LLM 徽章参考它选的接入与模型） */
   loadModelLibrary: () => Promise<void>
   /** 接入库变了就调它：导演配置引用的接入可能已失效，徽章要跟着变 */
@@ -142,11 +151,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
 
   agentPanelMode: 'minimized',
+  agentPanelTab: 'director',
   agentPanelContext: null,
-  agentPanelWidth: 400,
+  agentPanelWidth: 380,
   setAgentPanelMode: (agentPanelMode) => set({ agentPanelMode }),
-  openAgentPanel: (agentPanelContext) => set({
+  setAgentPanelTab: (agentPanelTab) => set({ agentPanelTab }),
+  openAgentPanel: (agentPanelContext, tab) => set({
     agentPanelMode: get().page === 'live' ? 'docked' : 'floating',
+    ...(tab ? { agentPanelTab: tab } : {}),
     ...(agentPanelContext ? { agentPanelContext } : {})
   }),
   setAgentPanelContext: (agentPanelContext) => set({ agentPanelContext }),
@@ -230,6 +242,20 @@ export const useAppStore = create<AppState>()((set, get) => ({
   llmProviders: [],
   ttsProviders: [],
   ttsConnections: [],
+  remoteVoicesByConn: {},
+  fetchRemoteVoices: async (connectionId, query) => {
+    if (!('api' in window) || !connectionId) {
+      return { ok: false, voices: [], error: '无有效接入' }
+    }
+    const result = await window.api.tts.listRemoteVoices(connectionId, query)
+    if (result.ok && result.dynamic) {
+      rememberRemoteVoices(connectionId, result.voices)
+      set((state) => ({
+        remoteVoicesByConn: { ...state.remoteVoicesByConn, [connectionId]: result.voices }
+      }))
+    }
+    return result
+  },
   loadModelLibrary: async () => {
     if (!('api' in window)) return
     const [connections, llmProviders, ttsProviders, ttsConnections] = await Promise.all([

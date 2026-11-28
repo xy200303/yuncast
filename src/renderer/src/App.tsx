@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType } from 'react'
+import { useEffect, type ComponentType } from 'react'
 import { createPortal } from 'react-dom'
 import { toast } from 'sonner'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
@@ -19,6 +19,7 @@ import { AgentPanel } from './components/AgentPanel'
 import { ProjectWelcome } from './components/ProjectWelcome'
 import { AuditionBar } from './components/AuditionBar'
 import { useAppStore, type NavPage } from './stores/useAppStore'
+import { useLiveStore } from './stores/useLiveStore'
 import { useProjectStore } from './stores/useProjectStore'
 import { audioEngine } from './audio/engine'
 import { syncOutputDevices } from './audio/outputDevice'
@@ -36,8 +37,10 @@ const PAGES: Record<NavPage, ComponentType> = {
 export default function App() {
   const page = useAppStore((s) => s.page)
   const project = useProjectStore((s) => s.current)
-  const [createOpen, setCreateOpen] = useState(false)
-  const [switchOpen, setSwitchOpen] = useState(false)
+  const createOpen = useProjectStore((s) => s.createDialogOpen)
+  const setCreateOpen = useProjectStore((s) => s.setCreateDialogOpen)
+  const switchOpen = useProjectStore((s) => s.switchDialogOpen)
+  const setSwitchOpen = useProjectStore((s) => s.setSwitchDialogOpen)
 
   /** 按目录打开项目（菜单和欢迎页共用一份实现） */
   const openFolder = async (): Promise<void> => {
@@ -139,10 +142,17 @@ export default function App() {
   // 主播 Agent 状态 + 评论事件 + 推流状态订阅
   useEffect(() => {
     if (!('api' in window)) return
+    let lastAgentError = ''
     const offAgent = window.api.agent.onStatus((status) => {
       setAgent(status)
       // 播报暂停态以主进程为准（speakingPaused 随状态广播来，重启后不失真）
       setLoopRunning(status.speakingPaused !== true)
+      if (status.state === 'error' && status.error && status.error !== lastAgentError) {
+        lastAgentError = status.error
+        toast.error('导演调用失败', { id: 'agent-error', description: status.error })
+      } else if (status.state !== 'error') {
+        lastAgentError = ''
+      }
     })
     void window.api.agent.status().then((status) => {
       setAgent(status)
@@ -163,12 +173,18 @@ export default function App() {
     const offData = window.api.data.onChanged((payload) => {
       if (payload.scope === 'settings') void loadConfig()
     })
+    // 直播间评论与导演事件统一挂在应用层，右侧场控「直播互动」Tab 随时可见
+    const offComment = window.api.comment.onComment((comment) => useLiveStore.getState().pushComment(comment))
+    void window.api.agent.inboxList().then((events) => useLiveStore.getState().setInboxEvents(events))
+    const offInbox = window.api.agent.onInbox((events) => useLiveStore.getState().setInboxEvents(events))
     return () => {
       offAgent()
       offStream()
       offConnector()
       offVoices()
       offData()
+      offComment()
+      offInbox()
     }
   }, [setAgent, setStream, setConnector, setVoices, setLoopRunning, loadConfig])
 

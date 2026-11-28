@@ -28,6 +28,8 @@ import type {
   RecordingState,
   ModelConnectionInput,
   ModelConnectionSafe,
+  ModelFetchResult,
+  ModelTestResult,
   PartialDeep,
   PromptTemplateInfo,
   PlaybackControlAction,
@@ -39,6 +41,7 @@ import type {
   ProducePlanInfo,
   ProduceVoiceOverride,
   Program,
+  RemoteTtsVoicesResult,
   Script,
   ProjectRecord,
   SessionConfig,
@@ -114,8 +117,9 @@ const api = {
     insertNext: (input: Omit<PoolSayInput, 'lane'>) =>
       ipcRenderer.invoke(IPC.poolInsertNext, input) as Promise<PoolResult<PoolItem>>,
     revoke: (id: string) => ipcRenderer.invoke(IPC.poolRevoke, id) as Promise<PoolResult>,
-    /** 改未播条目的文本：旧音频作废、重新合成（播过的不能改） */
-    revise: (id: string, text: string) => ipcRenderer.invoke(IPC.poolRevise, id, text) as Promise<PoolResult>,
+    /** 改未播条目的文本（可选同时切音色）：旧音频作废、重新合成（播过的不能改） */
+    revise: (id: string, text: string, voiceId?: string) =>
+      ipcRenderer.invoke(IPC.poolRevise, id, text, voiceId) as Promise<PoolResult>,
     /** 把某条提到队首（只影响未播顺序） */
     promote: (id: string) => ipcRenderer.invoke(IPC.poolPromote, id) as Promise<PoolResult>,
     /** 仅播此条：插到当前条之后，其余顺序不动 */
@@ -149,6 +153,9 @@ const api = {
     /** 表单直连测试：用表单当前未保存的值合成一句并出声（新建接入不必先保存；密钥留空 = 沿用已保存的） */
     testInput: (input: TtsConnectionInput & { model?: string; text?: string }) =>
       ipcRenderer.invoke(IPC.ttsTestInput, input) as Promise<TtsTestResult>,
+    /** 实时拉取远端可用音色列表（MiniMax / Fish Audio / ElevenLabs） */
+    listRemoteVoices: (connectionId: string, query?: string) =>
+      ipcRenderer.invoke(IPC.ttsListRemoteVoices, connectionId, query) as Promise<RemoteTtsVoicesResult>,
     /**
      * 语音合成的供应商接入（设置 → 语音合成）：一家可多条（不同账号/参数）。
      * 密钥字段的值不出主进程，只有 hasSecret / ready 两个标记。
@@ -178,20 +185,15 @@ const api = {
       >,
     remove: (id: string) =>
       ipcRenderer.invoke(IPC.modelRemove, id) as Promise<{ ok: true; connections: ModelConnectionSafe[] }>,
-    /** 连通性测试；不传 model 就测该接入模型列表的第一个 */
+    /** 真实模型流式调用测试；不传 model 就测该接入模型列表的第一个 */
     test: (id: string, model?: string) =>
-      ipcRenderer.invoke(IPC.modelTest, id, model) as Promise<{
-        ok: boolean
-        error?: string
-        latencyMs?: number
-      }>,
-    /** 表单直连测试：用表单当前未保存的值测连通（新建接入不必先保存；密钥留空 = 沿用已保存的） */
+      ipcRenderer.invoke(IPC.modelTest, id, model) as Promise<ModelTestResult>,
+    /** 表单直连真实调用测试：用表单当前未保存的值测连通（密钥留空 = 沿用已保存的） */
     testInput: (input: ModelConnectionInput & { model?: string }) =>
-      ipcRenderer.invoke(IPC.modelTestInput, input) as Promise<{
-        ok: boolean
-        error?: string
-        latencyMs?: number
-      }>
+      ipcRenderer.invoke(IPC.modelTestInput, input) as Promise<ModelTestResult>,
+    /** 用表单当前地址与密钥拉取远端 /models 列表 */
+    fetchModels: (input: Partial<ModelConnectionInput>) =>
+      ipcRenderer.invoke(IPC.modelFetchModels, input) as Promise<ModelFetchResult>
   },
   providers: {
     /** 服务商能力与配置字段（表单由 manifest 驱动渲染） */
@@ -346,7 +348,7 @@ const api = {
     list: () => ipcRenderer.invoke(IPC.voiceList) as Promise<VoiceRecord[]>,
     /** 克隆到指定接入 + 模型（火山要本地样本 samplePath；百炼要公网音频地址 sampleUrl） */
     clone: (input: VoiceCloneInput) =>
-      ipcRenderer.invoke(IPC.voiceClone, input) as Promise<{ ok: boolean; error?: string }>,
+      ipcRenderer.invoke(IPC.voiceClone, input) as Promise<{ ok: boolean; voice?: VoiceRecord; error?: string }>,
     remove: (id: string) =>
       ipcRenderer.invoke(IPC.voiceRemove, id) as Promise<{ ok: boolean; error?: string }>,
     update: (id: string, patch: { name?: string; instruction?: string }) =>
@@ -364,6 +366,20 @@ const api = {
     /** 传本地样本到临时文件站，换回公网直链（百炼复刻只接受 URL） */
     uploadTemp: (filePath: string) =>
       ipcRenderer.invoke(IPC.voiceUploadTemp, filePath) as Promise<TempUploadResult>,
+    /** 从一段参考音频提取说话风格指令、完整风格 DNA（口癖/节奏/气质）与推荐语速/音调 */
+    analyzeStyle: (input: { samplePath?: string; sampleUrl?: string; focus?: string }) =>
+      ipcRenderer.invoke(IPC.voiceAnalyzeStyle, input) as Promise<{
+        ok: boolean
+        style: string
+        styleDna: string
+        personality?: string
+        catchphrases?: string
+        rate?: number
+        pitch?: number
+        sampleUrl?: string
+        model: string
+        error?: string
+      }>,
     /** 音色列表变化（训练完成/失败等），返回取消订阅函数 */
     onChanged: (cb: (voices: VoiceRecord[]) => void) => {
       const listener = (_e: Electron.IpcRendererEvent, voices: VoiceRecord[]) => cb(voices)
@@ -552,8 +568,19 @@ const api = {
     synthesize: (
       id: string,
       voiceId?: string,
-      params?: { delivery?: string; rate?: number; pitch?: number }
+      params?: {
+        delivery?: string
+        rate?: number
+        pitch?: number
+        emotion?: string
+        ttsParams?: Record<string, string | number>
+      }
     ) => ipcRenderer.invoke(IPC.draftUnitSynthesize, id, voiceId, params) as Promise<{ ok: boolean; error?: string }>,
+    /** 单卡一键口语润色（更口语 / 更松弛 / 更精简 / 加停顿） */
+    polish: (id: string, mode: 'oral' | 'casual' | 'concise' | 'pause') =>
+      ipcRenderer.invoke(IPC.draftUnitPolish, id, mode) as Promise<
+        { ok: true; text: string } | { ok: false; error: string }
+      >,
     onEvent: (cb: (draftUnit: DraftUnit) => void) => {
       const listener = (_e: Electron.IpcRendererEvent, draftUnit: DraftUnit) => cb(draftUnit)
       ipcRenderer.on(IPC.draftUnitEvent, listener)

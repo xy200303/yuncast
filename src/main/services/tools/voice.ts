@@ -64,8 +64,8 @@ export const voiceTools = [
     risk: 'read',
     expose: { agent: true, mcp: true },
     description:
-      '列出音色库全部音色：id（音色库记录 id，voice_get/voice_update/voice_delete 用它）、voiceId（合成用标识 voiceType）、名称（speak / draft_add / draft_write 的 voice 可以直接填这个名字）、' +
-      '名称、服务商、模型、训练状态（training/ready/failed）、风格指令（instruction，没配则无此字段）、所属接入、版本号。换音色或删音色前用它拿 id。返回 JSON 数组。',
+      '列出本地克隆音色库全部音色（不含云端系统音色目录）：id（记录 id，voice_get/voice_update/voice_delete 用）、voiceId（合成标识 voiceType）、名称（speak/draft_write 可直接填名字）、' +
+      '服务商、模型、训练状态（training/ready/failed）、风格指令（instruction）、所属接入。返回 JSON 数组。',
     parameters: Type.Object({}),
     handler: (ctx) => {
       const svc = ctx.voices

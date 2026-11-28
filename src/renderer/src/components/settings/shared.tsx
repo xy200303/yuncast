@@ -30,6 +30,22 @@ export const LLM_LINKS: Record<string, { console: string; docs: string } | undef
   openai: {
     console: 'https://platform.openai.com/api-keys',
     docs: 'https://platform.openai.com/docs/api-reference/responses'
+  },
+  anthropic: {
+    console: 'https://console.anthropic.com/settings/keys',
+    docs: 'https://docs.anthropic.com/en/api/messages'
+  },
+  google: {
+    console: 'https://aistudio.google.com/apikey',
+    docs: 'https://ai.google.dev/gemini-api/docs'
+  },
+  openrouter: {
+    console: 'https://openrouter.ai/keys',
+    docs: 'https://openrouter.ai/docs/quickstart'
+  },
+  minimax: {
+    console: 'https://platform.minimaxi.com/user-center/basic-information/interface-key',
+    docs: 'https://platform.minimaxi.com/document/ChatCompletion%20v2'
   }
 }
 

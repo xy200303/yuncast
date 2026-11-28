@@ -68,6 +68,7 @@ export class AudioMixer {
   private bgmBuf: Buffer | null = null
   private bgmPos = 0
   private bgmVolume = 0.3
+  private bgmGain = 0
   private duckingEnabled = true
   private micRing: Buffer[] = []
   private micRingBytes = 0
@@ -183,10 +184,13 @@ export class AudioMixer {
   private mixBgm(frame: Buffer): void {
     const bgm = this.bgmBuf
     if (!bgm || bgm.length === 0) return
-    // TTS 播报中或真人说话中（600ms 内有麦克风输入）都压低 BGM
+    // TTS 播报中或真人说话中（600ms 内有麦克风输入）快速下潜，停顿后缓慢浮回（消除咔哒与抽吸感）
     const micFresh = Date.now() - this.lastMicAt < 600
     const talking = this.ttsCurrent !== null || this.ttsQueue.length > 0 || micFresh
-    const gain = this.bgmVolume * (this.duckingEnabled && talking ? DUCK_RATIO : 1)
+    const target = this.bgmVolume * (this.duckingEnabled && talking ? DUCK_RATIO : 1)
+    const alpha = target < this.bgmGain ? 0.35 : 0.08
+    this.bgmGain += (target - this.bgmGain) * alpha
+    const gain = this.bgmGain
 
     for (let i = 0; i < FRAME_BYTES; i += 4) {
       const bgmSampleL = bgm.readInt16LE(this.bgmPos)

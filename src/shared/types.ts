@@ -16,15 +16,36 @@ export const APP_ACCENT_META: Record<AppAccent, { label: string; light: string; 
   graphite: { label: '石墨（中性）', light: 'oklch(0.42 0.008 260)', dark: 'oklch(0.78 0.008 260)' }
 }
 
-// ---------- TTS 配置（双通道：火山引擎 / 阿里云百炼） ----------
+// ---------- TTS 配置（火山引擎 / 阿里云百炼 / MiniMax / Fish Audio / ElevenLabs） ----------
 
-export const TTS_PROVIDERS = ['volcano', 'bailian'] as const
+export const TTS_PROVIDERS = ['volcano', 'bailian', 'minimax', 'fish', 'elevenlabs'] as const
 export type TtsProvider = (typeof TTS_PROVIDERS)[number]
 
 /** 服务商短名（错误提示与音色分组标题用）；完整名见 TTS provider manifest 的 label */
 export const TTS_PROVIDER_SHORT: Record<TtsProvider, string> = {
   volcano: '火山引擎',
-  bailian: '阿里云百炼'
+  bailian: '阿里云百炼',
+  minimax: 'MiniMax',
+  fish: 'Fish Audio',
+  elevenlabs: 'ElevenLabs'
+}
+
+/** 远端接口实时拉取的单个音色 */
+export interface RemoteTtsVoice {
+  id: string
+  name: string
+  group?: string
+  desc?: string
+  previewUrl?: string
+}
+
+/** 远端拉取音色列表结果 */
+export interface RemoteTtsVoicesResult {
+  ok: boolean
+  voices: RemoteTtsVoice[]
+  /** true = 来自云端接口实时拉取；false = 该服务商仅支持静态目录 */
+  dynamic?: boolean
+  error?: string
 }
 
 // ---------- TTS 模型目录与音色目录（provider manifest 的 models 段，经 IPC 交给渲染层） ----------
@@ -225,8 +246,8 @@ export const LLM_PROVIDERS = ['deepseek', 'qwen', 'doubao', 'kimi', 'zai'] as co
 export type LlmProvider = (typeof LLM_PROVIDERS)[number]
 
 export const LLM_PROVIDER_META: Record<LlmProvider, { label: string; defaultModel: string; defaultBaseUrl: string }> = {
-  deepseek: { label: 'DeepSeek', defaultModel: 'deepseek-flash', defaultBaseUrl: 'https://api.deepseek.com' },
-  qwen: { label: '通义千问（DashScope）', defaultModel: 'qwen-plus', defaultBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+  deepseek: { label: 'DeepSeek', defaultModel: 'deepseek-chat', defaultBaseUrl: 'https://api.deepseek.com' },
+  qwen: { label: '阿里云百炼（通义千问）', defaultModel: 'qwen-plus', defaultBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
   doubao: { label: '豆包（火山方舟）', defaultModel: 'doubao-pro-32k', defaultBaseUrl: 'https://ark.cn-beijing.volces.com/api/v3' },
   kimi: { label: 'Kimi（月之暗面）', defaultModel: 'kimi-k2.6', defaultBaseUrl: 'https://api.moonshot.cn/v1' },
   zai: { label: '智谱（Z.ai）', defaultModel: 'glm-4.7', defaultBaseUrl: 'https://open.bigmodel.cn/api/paas/v4' }
@@ -235,27 +256,57 @@ export const LLM_PROVIDER_META: Record<LlmProvider, { label: string; defaultMode
 // ---------- 供应商接入（一条 = 一个服务商 + 一份凭据 + 一串可用模型） ----------
 
 /**
- * API 协议（接入级配置，存 params.apiProtocol；服务商只是预设，协议可以自选）：
- * completions = OpenAI 兼容 Chat Completions（绝大多数服务商）；
- * responses   = OpenAI 官方 Responses（GPT-5 系思考强度走它）；
- * anthropic   = Anthropic Messages（Claude 兼容端点，如 Kimi Code 编程端点）。
+ * 四大标准 API 协议（接入级配置，存 params.apiProtocol；服务商只是快捷预设，协议均可自由切换）：
+ * completions = OpenAI Chat Completions（/chat/completions，绝大多数服务商与本地服务）；
+ * responses   = OpenAI Responses（/responses，GPT-5 / o 系与兼容端点）；
+ * anthropic   = Anthropic Messages（/v1/messages，Claude 官方及兼容端点）；
+ * google      = Google Gemini（google-generative-ai，Gemini 官方及兼容代理）。
  */
-export const LLM_API_PROTOCOLS = ['completions', 'responses', 'anthropic'] as const
+export const LLM_API_PROTOCOLS = ['completions', 'responses', 'anthropic', 'google'] as const
 export type LlmApiProtocol = (typeof LLM_API_PROTOCOLS)[number]
 
-export const LLM_API_PROTOCOL_META: Record<LlmApiProtocol, { label: string; hint: string }> = {
+export const LLM_API_PROTOCOL_META: Record<LlmApiProtocol, { label: string; shortLabel: string; hint: string }> = {
   completions: {
-    label: 'OpenAI 兼容（Chat Completions）',
-    hint: '绝大多数服务商：DeepSeek / Kimi / 千问 / 豆包 / 智谱 / Ollama 等'
+    label: 'OpenAI Chat Completions',
+    shortLabel: 'OpenAI Completions',
+    hint: '标准 /chat/completions：DeepSeek / 百炼 / 豆包 / Kimi / 智谱 / OpenRouter / Ollama 等'
   },
   responses: {
     label: 'OpenAI Responses',
-    hint: 'OpenAI 官方新协议：GPT-5 系的思考强度、缓存统计只在它上面完整生效'
+    shortLabel: 'OpenAI Responses',
+    hint: 'OpenAI 新协议 /responses：GPT-5 系思考强度、缓存统计及兼容端点'
   },
   anthropic: {
     label: 'Anthropic Messages',
-    hint: 'Claude 兼容端点：Claude 官方 / Kimi Code 编程端点（k3、kimi-for-coding）'
+    shortLabel: 'Anthropic Messages',
+    hint: 'Claude /v1/messages：Anthropic 官方、百炼 Anthropic、Kimi Coding 等'
+  },
+  google: {
+    label: 'Google Gemini',
+    shortLabel: 'Google Gemini',
+    hint: 'Gemini 原生协议：Google AI Studio / 兼容代理'
   }
+}
+
+/** 真实模型调用测试结果（走 pi-ai 运行时同一条流式链路） */
+export interface ModelTestResult {
+  ok: boolean
+  error?: string
+  /** 技术原文（用于展开排查） */
+  detail?: string
+  /** 总耗时（ms） */
+  latencyMs?: number
+  /** 首字延迟（ms） */
+  ttftMs?: number
+  /** 模型真实返回的回复片段 */
+  reply?: string
+}
+
+/** 从远端 /models 接口拉取的模型列表结果 */
+export interface ModelFetchResult {
+  ok: boolean
+  models?: string[]
+  error?: string
 }
 
 /** 思考强度（模型级配置）：off=关闭；low/medium/high 映射 pi 的 ThinkingLevel，思考内容流进对话时间线 */
@@ -809,6 +860,12 @@ export interface SessionConfig {
   voiceId: string
   /** 主播标识 → 音色：稿子里标了 speaker 的段落优先用它，没配的跟随默认音色 */
   speakerVoices: Record<string, string>
+  /** 本场合成高级参数（语速/音调/情绪/稳定度等，随音色所属模型生效；单段可覆盖） */
+  ttsParams?: Record<string, string | number>
+  /** 项目级发音纠偏词典（如 {"BMW":"宝马", "3系":"三系"}）：仅影响 TTS 念法，不改卡片展示原文 */
+  pronunciationDict?: Record<string, string>
+  /** 从参考音频提取的完整说话风格 DNA（口癖/句长/断句节奏/人设底色）：注入导演写稿与直播提示 */
+  styleDna?: string
   createdAt: number
 }
 
@@ -840,7 +897,10 @@ export const DEFAULT_SESSION_CONFIG: Omit<SessionConfigInput, 'programId'> = {
   allowLiveEvents: false,
   enabledTriggerIds: [],
   voiceId: '',
-  speakerVoices: {}
+  speakerVoices: {},
+  ttsParams: {},
+  pronunciationDict: {},
+  styleDna: ''
 }
 
 /** 池操作统一返回形状（IPC 层不抛异常，错误信息给 UI 用） */
@@ -969,6 +1029,7 @@ export type DirectorTimelineEntry =
       isError?: boolean
     }
   | { type: 'ask'; id: string; message: DirectorMessage }
+  | { type: 'error'; id: string; message: string; detail?: string }
 
 /** 一条时间线事件：turnId = 本轮（一次派给 AI 的任务）内所有条目的分组键；渲染层按 entry.id upsert */
 export interface DirectorTimelineEvent {
@@ -1014,6 +1075,7 @@ export type ChatEntry =
       durationMs?: number
     }
   | { type: 'ask'; id: string; ts: number; message: DirectorMessage }
+  | { type: 'error'; id: string; ts: number; turnId: string; message: string; detail?: string }
 
 /**
  * 时间线整体替换指令：自动压缩成功后 main 清掉该场次的可见历史（留一张压缩卡），

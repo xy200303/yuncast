@@ -19,12 +19,22 @@ export function resolveVoiceRef(storage: StorageService, input: string | null | 
     voices.find((voice) => voice.name.trim().toLowerCase() === raw.toLowerCase())
   if (hit) return hit.voiceType
 
-  // 系统音色目录也认名字（如「芊悦」→ Cherry）
-  for (const provider of listTtsProviders()) {
+  // 系统音色目录：先按精确 id 跨全部服务商匹配（避免百炼 id="Dylan" 被排在前面的火山 name="Dylan" 截胡），
+  // 找不到再按显示名匹配（如「芊悦」→ Cherry）
+  const providers = listTtsProviders()
+  for (const provider of providers) {
     for (const model of provider.models) {
       for (const group of model.voices ?? []) {
-        const found = group.voices.find((voice) => voice.id === raw || voice.name === raw)
-        if (found) return found.id
+        const byId = group.voices.find((voice) => voice.id === raw)
+        if (byId) return byId.id
+      }
+    }
+  }
+  for (const provider of providers) {
+    for (const model of provider.models) {
+      for (const group of model.voices ?? []) {
+        const byName = group.voices.find((voice) => voice.name === raw)
+        if (byName) return byName.id
       }
     }
   }
@@ -39,11 +49,20 @@ export function voiceDisplayName(storage: StorageService, input: string | null |
     .listVoices()
     .find((voice) => voice.voiceType === raw || voice.id === raw || voice.name === raw)
   if (hit) return hit.name
-  for (const provider of listTtsProviders()) {
+  const providers = listTtsProviders()
+  for (const provider of providers) {
     for (const model of provider.models) {
       for (const group of model.voices ?? []) {
-        const found = group.voices.find((voice) => voice.id === raw || voice.name === raw)
-        if (found) return found.name
+        const byId = group.voices.find((voice) => voice.id === raw)
+        if (byId) return byId.name
+      }
+    }
+  }
+  for (const provider of providers) {
+    for (const model of provider.models) {
+      for (const group of model.voices ?? []) {
+        const byName = group.voices.find((voice) => voice.name === raw)
+        if (byName) return byName.name
       }
     }
   }

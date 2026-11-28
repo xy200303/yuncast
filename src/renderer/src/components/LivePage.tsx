@@ -1,15 +1,18 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertCircle,
+  AudioWaveform,
   Bot,
   Brain,
   CheckCircle2,
   ChevronRight,
   Copy,
-  Eraser,
   Loader2,
   Paperclip,
   Play,
+  RotateCcw,
   SendHorizontal,
+  Settings2,
   Sparkles,
   Square,
   Trash2,
@@ -21,7 +24,6 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
@@ -37,19 +39,17 @@ import { useDataRefresh } from '../lib/useDataRefresh'
 import { audioEngine } from '../audio/engine'
 import { pauseBroadcast, resumeBroadcast } from '../audio/liveControl'
 import { AssetStaleBanner } from './AssetStaleBanner'
-import { CommentList } from './live/CommentList'
-import { EventStream } from './live/EventStream'
 import { NowPlayingBar } from './live/NowPlayingBar'
 import { CardStream } from './live/CardStream'
 import { LaunchConfigDialog, type LaunchConfig } from './live/LaunchConfigDialog'
 import { WorkbenchTopBar } from './live/WorkbenchTopBar'
 import { AutoResponseDialog } from './live/AutoResponseDialog'
+import { MaterialsDialog } from './live/MaterialsDialog'
+import { AudioCloneDialog } from './live/AudioCloneDialog'
 import { llmReady } from '../../../shared/types'
 import type {
   ChatEntry,
   DirectorMessage,
-  LiveComment,
-  LiveInboxEvent,
   Program,
   PreflightItem,
   ProduceVoiceOverride,
@@ -58,18 +58,15 @@ import type {
 } from '../../../shared/types'
 
 export function LivePage() {
-  const pool = useAppStore((s) => s.pool)
-  /** 主区标签：接下来（卡片流）/ 评论流 / 事件流——常驻可切换 */
-  const [mainTab, setMainTab] = useState<'pool' | 'comments' | 'events'>('pool')
   /** 清空确认：稿子 / 音频 */
   const [confirmClear, setConfirmClear] = useState<'drafts' | 'audio' | null>(null)
   const [clearing, setClearing] = useState(false)
   /** 自动响应弹窗开关（本场唯一的互动接线入口） */
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [materialsOpen, setMaterialsOpen] = useState(false)
+  const [audioCloneOpen, setAudioCloneOpen] = useState(false)
+  const [materialCount, setMaterialCount] = useState(0)
   const [manualOpen, setManualOpen] = useState(false)
-  const [comments, setComments] = useState<LiveComment[]>([])
-  /** 交给导演的直播间动态（事件流选项卡；主进程 250ms 节流推快照） */
-  const [inboxEvents, setInboxEvents] = useState<LiveInboxEvent[]>([])
   /** 节目控制（选择/启动/暂停/结束 + 预检与门禁弹窗）：activeProgram 也由它给，只有一处真值 */
   const programControl = useProgramLauncher()
   // 已播历史与底稿的加载放在页面级（底栏水位/卡片流都要用，挂在卡片流里预制模式会拿不到历史）
@@ -87,16 +84,30 @@ export function LivePage() {
     // 开播后也要留着：卡片流按稿子顺序排位置，没有底稿就只能按播放历史排（循环后顺序会跳）
     void loadDrafts(activeId)
   }, [activeId, loadDrafts])
+  // 加载当前项目的参考资料数量（供顶栏徽标显示）
+  const refreshMaterialCount = useCallback(() => {
+    if (!('api' in window) || !activeId) {
+      setMaterialCount(0)
+      return
+    }
+    void Promise.all([window.api.knowledge.listFiles(), window.api.knowledge.listMaterials()])
+      .then(([files, mats]) => setMaterialCount(files.length + mats.length))
+      .catch(() => setMaterialCount(0))
+  }, [activeId])
+  useEffect(() => {
+    refreshMaterialCount()
+  }, [refreshMaterialCount])
+  useDataRefresh(['knowledge'], () => refreshMaterialCount())
   // 导演写稿是一段一段入库的：本剧本的底稿变了就重拉，卡片流不用手动刷新
   useDataRefresh(['drafts'], (_scope, detail) => {
     if (detail && detail !== activeId) return
     void loadDrafts(activeId)
   })
 
-  /** 本场配置落库（写稿/合成/播放三段共用）：只存配置，不做动作 */
-  const persistLaunchConfig = async (config: LaunchConfig): Promise<boolean> => {
+  /** 本场配置落库（写稿/配音/开播三段共用）：只存配置，不做动作 */
+  const persistLaunchConfig = async (config: LaunchConfig): Promise<SessionConfig | null> => {
     const program = programControl.activeProgram
-    if (!program) return false
+    if (!program) return null
     // 互动接线归顶栏「自动响应」管（它会实时改），这边存的是开播快照——
     // 用库里的当前值覆盖，别让一份旧快照把用户刚调好的开关顶回去
     const latest = await window.api.sessionConfig.latest(program.id)
@@ -108,25 +119,25 @@ export function LivePage() {
     })
     if (!saved.ok) {
       toast.error('本场配置没保存', { description: saved.error })
-      return false
+      return null
     }
     programControl.setSession(saved.config)
     if (config.audioPolicy === 'rebuild') {
       const cleared = await window.api.draftUnit.clearAudio(program.id)
       if (!cleared.ok) {
         toast.error('清空音频失败', { description: cleared.error })
-        return false
+        return null
       }
-      toast.message('已清空本节目音频', { description: `共 ${cleared.item ?? 0} 段，开播后按本场音色重新合成` })
+      toast.message('已清空本场音频', { description: `共 ${cleared.item ?? 0} 段，将按当前音色重新配音` })
     }
-    return true
+    return saved.config
   }
 
-  /** 写稿：存配置 → 让导演按项目写（不合成、不开播） */
+  /** 写稿：存配置 → 让导演按项目写（不要求先选音色、不合成、不开播） */
   const writeFromConfig = async (config: LaunchConfig): Promise<void> => {
     const state = useAppStore.getState()
     if (!llmReady(state.connections, state.config.director)) {
-      toast.error('还没有配置导演模型', { description: '先去 设置 → 语言模型 配一个接入，再让导演写稿' })
+      toast.error('还没有配置语言模型', { description: '先去 设置 → 语言模型 配一个接入，再让导演写稿' })
       state.openSettings('llm')
       return
     }
@@ -142,29 +153,38 @@ export function LivePage() {
         program.id
       )
     }
-    if (!(await persistLaunchConfig(config))) return
+    const saved = await persistLaunchConfig(config)
+    if (!saved) return
     programControl.setLaunchConfigOpen(false)
-    programControl.startDraft()
+    programControl.startDraft(saved)
   }
 
-  /** 合成：存配置 → 批量合成未就绪的段落（后台跑） */
+  /** 配音：校验音色与 TTS → 存配置 → 批量合成未就绪段落（后台跑） */
   const synthesizeFromConfig = async (config: LaunchConfig): Promise<void> => {
     const program = programControl.activeProgram
     const state = useAppStore.getState()
     if (!state.ttsConnections.some((connection) => connection.ready)) {
-      toast.error('还没有可用的语音合成接入', { description: '先去 设置 → 语音合成 配一个接入，再合成音频' })
+      toast.error('还没有可用的语音合成服务', { description: '先去 设置 → 语音合成 配一个接入，再配音' })
       state.openSettings('tts')
+      return
+    }
+    if (!config.voiceId.trim()) {
+      toast.error('请先选择本场默认音色')
       return
     }
     if (!program || !(await persistLaunchConfig(config))) return
     programControl.setLaunchConfigOpen(false)
     const result = await window.api.program.produceAudio(program.id)
-    if (!result.ok) toast.error('合成没能开始', { description: result.error })
-    else toast.success('已开始批量合成', { description: '进度显示在卡片上' })
+    if (!result.ok) toast.error('配音没能开始', { description: result.error })
+    else toast.success('已开始批量配音', { description: '进度会实时显示在卡片与底栏上' })
   }
 
-  /** 播放：存配置 → 开播 */
+  /** 开播：校验音色 → 存配置 → 启动直播 */
   const applyLaunchConfig = async (config: LaunchConfig): Promise<void> => {
+    if (!config.voiceId.trim()) {
+      toast.error('开播前请先在第 ② 步选好音色')
+      return
+    }
     if (!(await persistLaunchConfig(config))) return
     programControl.setLaunchConfigOpen(false)
     void programControl.start()
@@ -176,7 +196,7 @@ export function LivePage() {
     setWriteBrief(programControl.activeProgram?.theme ?? '')
   }, [programControl.activeProgram?.id])
 
-  /** 下一步：没稿 → 写稿；没音频 → 合成；都齐 → 播放 */
+  /** 下一步：没稿 → 写稿；没配音 → 配音；都齐 → 启动直播 */
   const nextStep: 'write' | 'synth' | 'play' =
     draftCounts.draft === 0 ? 'write' : draftCounts.ready === 0 ? 'synth' : 'play'
   const primaryLaunchAction = (
@@ -186,14 +206,20 @@ export function LivePage() {
       onClick={() => programControl.openLaunchConfig(nextStep)}
       title={
         nextStep === 'write'
-          ? '本场还没有稿子：先让导演按项目写一版'
+          ? '先告诉导演要讲什么，写出一版文稿'
           : nextStep === 'synth'
-            ? '稿子写好了还没有音频：先选音色、合成一段试听'
-            : '稿子和音频都就绪：确认播放方式后开播'
+            ? '文稿已就绪，选音色并批量配音'
+            : '文稿和配音已就绪，确认后启动直播'
       }
     >
-      <Play />
-      {nextStep === 'write' ? '写稿' : nextStep === 'synth' ? '合成' : '启动直播'}
+      {nextStep === 'write' ? (
+        <Sparkles className="size-3.5" />
+      ) : nextStep === 'synth' ? (
+        <AudioWaveform className="size-3.5" />
+      ) : (
+        <Play className="size-3.5" />
+      )}
+      {nextStep === 'write' ? '开始写稿' : nextStep === 'synth' ? '选音色配音' : '启动直播'}
     </Button>
   )
   useEffect(() => {
@@ -206,7 +232,7 @@ export function LivePage() {
       void window.api.draftUnit.list(programId).then((list) => {
         setDraftCounts({
           draft: list.length,
-          ready: list.filter((unit) => unit.rendered?.status === 'ready').length
+          ready: list.filter((unit) => unit.status === 'ready' || unit.rendered?.status === 'ready').length
         })
       })
     load()
@@ -217,23 +243,8 @@ export function LivePage() {
       void loadDrafts(programId)
     })
     return () => off()
-  }, [programControl.activeProgram?.id, programControl.launchConfigOpen])
+  }, [programControl.activeProgram?.id, programControl.launchConfigOpen, loadDrafts])
   const activeProgram = programControl.activeProgram
-
-  // 评论订阅提到页面层（抽屉里要显示条数），保持最近 100 条
-  useEffect(() => {
-    if (!('api' in window)) return
-    return window.api.comment.onComment((comment) => {
-      setComments((prev) => [...prev.slice(-99), comment])
-    })
-  }, [])
-
-  // 事件流：先拉快照，再订阅变更（主进程已节流）
-  useEffect(() => {
-    if (!('api' in window)) return
-    void window.api.agent.inboxList().then(setInboxEvents)
-    return window.api.agent.onInbox(setInboxEvents)
-  }, [])
 
   // 主播工具触发的播报控制（pause_broadcast / resume_broadcast / skip_current）
   useEffect(() => {
@@ -252,103 +263,50 @@ export function LivePage() {
     })
   }, [])
 
-
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* 顶栏 · 本场状态：项目 / 语言 / 预设 / 自动响应；⋯ 收导演、人工播报、录屏、推流 */}
+      {/* 本场控制条：三步准备进度 + 可点击语言/音色/模式 + 资料/自动响应/更多 */}
       <WorkbenchTopBar
         program={activeProgram}
         session={programControl.session}
         running={programControl.running}
+        draftCount={draftCounts.draft}
+        readyCount={draftCounts.ready}
+        materialCount={materialCount}
+        onOpenLaunchStep={(step) => programControl.openLaunchConfig(step)}
+        onOpenMaterials={() => setMaterialsOpen(true)}
+        onOpenAudioClone={() => setAudioCloneOpen(true)}
         onOpenAutoResponse={() => setDrawerOpen(true)}
-        onOpenDirector={() => useAppStore.getState().openAgentPanel()}
         onManualBroadcast={() => setManualOpen(true)}
         onOpenStreamSettings={() => useAppStore.getState().openSettings('stream')}
         onFocusQueue={() => {
-          setMainTab('pool')
           window.setTimeout(() => {
             const list = document.getElementById('up-next-list')
             const target = document.querySelector('[data-playing="true"]')
             if (target) target.scrollIntoView({ block: 'center', behavior: 'smooth' })
             else list?.scrollTo({ top: 0, behavior: 'smooth' })
-          }, 80)
+          }, 50)
         }}
       />
 
       {/* 资产改过但本场会话还是旧的：都在这里给「立即应用」 */}
       <AssetStaleBanner />
 
-      {/* 主体：接下来（段落卡片流）/ 评论流 / 事件流。
-          卡片流一段一张卡、正文全文可见（docs/12 第七、八节）；评论/事件常驻可切换，不等同于抽屉 */}
-      <Tabs
-        value={mainTab}
-        onValueChange={(value) => setMainTab(value as typeof mainTab)}
-        className="min-h-0 flex-1 gap-0"
-      >
-        <div className="flex shrink-0 items-end gap-2 border-b px-4 pt-2">
-          <TabsList variant="line">
-            <TabsTrigger value="pool" className="px-3 text-xs">
-              接下来{pool.items.length > 0 ? ` · ${pool.items.length}` : ''}
-            </TabsTrigger>
-            <TabsTrigger value="comments" className="px-3 text-xs">
-              评论流 · {comments.length}
-            </TabsTrigger>
-            <TabsTrigger
-              value="events"
-              className="px-3 text-xs"
-              title="交给导演的直播间动态（评论、礼物、系统通知）"
-            >
-              事件流 · {inboxEvents.filter((event) => event.state === 'new' || event.state === 'seen').length}
-            </TabsTrigger>
-          </TabsList>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="ml-auto h-7 gap-1 px-2 text-xs"
-            disabled={!programControl.activeProgram || programControl.running}
-            title="打开写稿配置，让导演按项目写一版"
-            onClick={() => programControl.openLaunchConfig('write')}
-          >
-            <Sparkles className="size-3.5" />
-            生成底稿
-          </Button>
-          <span className="mx-1 h-4 w-px bg-border" />
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-7 gap-1 px-2 text-xs"
-            disabled={!programControl.activeProgram || programControl.running || draftCounts.draft === 0}
-            title={draftCounts.draft === 0 ? '还没有稿子' : '清空本场全部底稿（不可恢复）'}
-            onClick={() => setConfirmClear('drafts')}
-          >
-            <Eraser className="size-3.5" />
-            清空稿子
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-7 gap-1 px-2 text-xs"
-            disabled={!programControl.activeProgram || programControl.running || draftCounts.ready === 0}
-            title={draftCounts.ready === 0 ? '还没有已合成的音频' : '清空本场已合成的音频（文稿保留）'}
-            onClick={() => setConfirmClear('audio')}
-          >
-            <Trash2 className="size-3.5" />
-            清空音频
-          </Button>
-        </div>
-        <TabsContent value="pool" className="min-h-0 data-[state=active]:flex data-[state=active]:flex-col">
-          <CardStream />
-        </TabsContent>
-        <TabsContent value="comments" className="min-h-0 data-[state=active]:flex data-[state=active]:flex-col">
-          <CommentList comments={comments} />
-        </TabsContent>
-        <TabsContent value="events" className="min-h-0 data-[state=active]:flex data-[state=active]:flex-col">
-          <EventStream events={inboxEvents} />
-        </TabsContent>
-      </Tabs>
+      {/* 主区：100% 专注单轨剧本与播出流（评论与事件已并入右侧场控「直播互动」Tab，同屏对照） */}
+      <div className="flex min-h-0 flex-1 flex-col">
+        <CardStream
+          programName={activeProgram?.name}
+          session={programControl.session}
+          onStartWrite={() => programControl.openLaunchConfig('write')}
+          onOpenDirector={() => useAppStore.getState().openAgentPanel(undefined, 'director')}
+          onOpenMaterials={() => setMaterialsOpen(true)}
+          onOpenAudioClone={() => setAudioCloneOpen(true)}
+          onClearDrafts={() => setConfirmClear('drafts')}
+          onClearAudio={() => setConfirmClear('audio')}
+        />
+      </div>
 
-      {/* 底栏 · 音乐播放器式：播放/暂停、03/23、分段水位、还能播多久、音量、跳过、更多、结束本场。
-          语言/预设只在顶栏，这里不重复。 */}
+      {/* 底栏 · 音乐播放器式 */}
       <div className="shrink-0 border-t bg-card/60">
         <NowPlayingBar
           program={activeProgram}
@@ -356,6 +314,25 @@ export function LivePage() {
           endAction={programControl.endAction}
         />
       </div>
+
+      {/* 参考资料弹窗 */}
+      <MaterialsDialog
+        open={materialsOpen}
+        onOpenChange={setMaterialsOpen}
+        onCountChange={setMaterialCount}
+      />
+
+      {/* 首页音频一键复刻弹窗 */}
+      <AudioCloneDialog
+        open={audioCloneOpen}
+        onOpenChange={setAudioCloneOpen}
+        program={activeProgram}
+        session={programControl.session}
+        onApplied={(nextSession, openWriteAfter) => {
+          programControl.setSession(nextSession)
+          if (openWriteAfter) programControl.openLaunchConfig('write')
+        }}
+      />
 
       {/* 自动响应弹窗：本场唯一的互动接线入口（实时开关，播出中也能开） */}
       <AutoResponseDialog
@@ -505,16 +482,18 @@ function useProgramLauncher() {
     else toast.success('已开始提前合成', { description: '合成在后台跑，完成后点「重新预检」看结果' })
   }
 
-  const startDraft = (): void => {
+  const startDraft = (overrideSession?: SessionConfig): void => {
     if (!activeProgramId || !activeProgram) return
+    const effective = overrideSession ?? session
     useAppStore.getState().openAgentPanel({ kind: 'draft', programId: activeProgramId })
-    // 顶栏当下选的参数随任务书发过去：会话里的 system prompt 可能是切换语言之前生的
+    toast.message('导演已开始写稿', { description: '写好的段落会自动出现在主区，可在右侧随时微调' })
+    // 顶栏/弹窗当下选的参数随任务书发过去：避免读到未刷新的旧状态
     void window.api.agent
       .draftStart(activeProgramId, {
-        language: session?.language,
-        instruction: session?.instruction,
-        contentType: session?.contentType,
-        endMode: session?.endMode
+        language: effective?.language,
+        instruction: effective?.instruction,
+        contentType: effective?.contentType,
+        endMode: effective?.endMode
       })
       .then((result) => {
         if (!result.ok) toast.error('导演没能开始写稿', { description: result.error })
@@ -761,7 +740,8 @@ const TimelineLine = memo(function TimelineLine({
   isTail,
   running,
   restored,
-  onAnswer
+  onAnswer,
+  onRetry
 }: {
   entry: ChatEntry
   dayLabel?: string
@@ -770,15 +750,18 @@ const TimelineLine = memo(function TimelineLine({
   /** 存档恢复出来的条目（本次会话之前就落库的）：思考条目拿不到可信起点，不给秒表 */
   restored: boolean
   onAnswer: (message: DirectorMessage, answer: string) => void
+  onRetry?: () => void
 }) {
   /** 这一条能不能复制：只有"真的说过的话"（我的消息 / 导演正文 / 请示卡）；
    *  思考过程与工具卡不给复制入口（它们是过程，不是可引用的产出） */
   const copyText =
     entry.type === 'ask'
       ? entry.message.text
-      : entry.type === 'text' || entry.type === 'director'
-        ? entry.text
-        : ''
+      : entry.type === 'error'
+        ? entry.detail || entry.message
+        : entry.type === 'text' || entry.type === 'director'
+          ? entry.text
+          : ''
   const copy = (): void => {
     if (!copyText) return
     void navigator.clipboard
@@ -822,6 +805,8 @@ const TimelineLine = memo(function TimelineLine({
         <ThinkingBlockMemo entry={entry} restored={restored} isTail={isTail} />
       ) : entry.type === 'tool' ? (
         <ToolCardMemo entry={entry} />
+      ) : entry.type === 'error' ? (
+        <ErrorCard entry={entry} onRetry={isTail ? onRetry : undefined} />
       ) : (
         <AskCardMemo message={entry.message} onAnswer={onAnswer} />
       )}
@@ -853,6 +838,67 @@ const TimelineLine = memo(function TimelineLine({
 /** 话轮卡片头：图标 + 颜色区分，不放原始 id/hash 这类机器串 */
 function clock(ts: number): string {
   return new Date(ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+}
+
+/** 对话调用出错卡片：清晰给出人话原因、可展开技术详情、以及一键重试/去检查模型设置 */
+function ErrorCard({
+  entry,
+  onRetry
+}: {
+  entry: Extract<ChatEntry, { type: 'error' }>
+  onRetry?: () => void
+}) {
+  const [showDetail, setShowDetail] = useState(false)
+  const openSettings = useAppStore((s) => s.openSettings)
+  return (
+    <div className="rounded-xl border border-destructive/30 bg-destructive/5 px-3 py-2.5 text-xs">
+      <div className="flex items-start gap-2 text-destructive">
+        <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <p className="font-medium leading-5 text-destructive">{entry.message}</p>
+          {entry.detail && (
+            <div>
+              <button
+                type="button"
+                className="flex items-center gap-1 text-[11px] text-destructive/80 hover:underline"
+                onClick={() => setShowDetail((v) => !v)}
+              >
+                <ChevronRight className={cn('size-3 transition-transform', showDetail && 'rotate-90')} />
+                {showDetail ? '收起技术详情' : '查看技术详情'}
+              </button>
+              {showDetail && (
+                <pre className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-md bg-destructive/10 p-2 font-mono text-[11px] leading-4 text-destructive/90">
+                  {entry.detail}
+                </pre>
+              )}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            {onRetry && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-6 gap-1 border-destructive/30 bg-background px-2 text-[11px] text-foreground hover:bg-muted"
+                onClick={onRetry}
+              >
+                <RotateCcw className="size-3" />
+                重试
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+              onClick={() => openSettings('llm')}
+            >
+              <Settings2 className="size-3" />
+              检查模型设置
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
 }
 
 /** 请示（ask_director）：带倒计时、默认策略与一键选项的卡片，不阻塞直播（docs/07 §8.8.6 ④） */
@@ -1039,6 +1085,19 @@ export function DirectorConsole({ active, onUnread }: { active: boolean; onUnrea
   const restoredRef = useRef(new Set<string>())
   /** ?demo 演示模式（仅 dev）：置上之后存档恢复不再合并进来，免得演示条目跟真实历史混在一起 */
   const demoRef = useRef(false)
+  /** 最近一条发给导演的指令文本：出错时点「重试」直接重发 */
+  const lastSentRef = useRef('')
+
+  // 兜底清零 awaiting：避免 LLM 直接失败/停止/切换项目时永远卡在「正在生成回复中…」
+  useEffect(() => {
+    setAwaiting(false)
+  }, [projectId])
+  useEffect(() => {
+    // 只要主进程接手（busy=true）或明确进入 error/stopped，本地 awaiting 就交权清零
+    if (agent.busy || agent.state === 'error' || agent.state === 'stopped') {
+      setAwaiting(false)
+    }
+  }, [agent.busy, agent.state])
 
   /** 时间线顺序追加/按 id 覆盖（text 覆盖全文、tool 更新状态）；时间戳沿用首次那条，避免排序跳动 */
   const upsert = (entry: ChatEntry): void => {
@@ -1130,6 +1189,16 @@ export function DirectorConsole({ active, onUnread }: { active: boolean; onUnrea
       } else if (entry.type === 'ask') {
         // 主播请示卡片：与文本/工具同一条单通道
         upsert({ type: 'ask', id: entry.id, ts: entry.message.ts, message: entry.message })
+      } else if (entry.type === 'error') {
+        setAwaiting(false)
+        upsert({
+          type: 'error',
+          id: entry.id,
+          ts: Date.now(),
+          turnId: event.turnId,
+          message: entry.message,
+          detail: entry.detail
+        })
       } else {
         upsert({
           type: 'tool',
@@ -1274,7 +1343,6 @@ export function DirectorConsole({ active, onUnread }: { active: boolean; onUnrea
     setInput('')
     setAttachments([])
     const id = `dm-local-${Date.now()}`
-    setAwaiting(true)
     upsert({
       type: 'director',
       id,
@@ -1283,7 +1351,10 @@ export function DirectorConsole({ active, onUnread }: { active: boolean; onUnrea
       attachments: files.length > 0 ? files : undefined
     })
     landed(id)
+    // 本地快速指令直接执行不过 LLM：绝不能先置 awaiting=true，否则永不清零
     if (text && runQuickCommand(text)) return
+    if (text) lastSentRef.current = text
+    setAwaiting(true)
     // 图片走第三参（main 读成图像内容进会话，模型需开多模态）；其它类型拼 [附件] 文本随指令发
     const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif'])
     const images = files.filter((f) => IMAGE_EXT.has((f.name.split('.').pop() ?? '').toLowerCase()))
@@ -1293,27 +1364,60 @@ export function DirectorConsole({ active, onUnread }: { active: boolean; onUnrea
     // 本地回显的 id 一起发给 main：落库用同一 id，切场/重载恢复时不重复
     // 每轮都带当前写稿参数（语言/形态/风格/收尾）：system prompt 不存这些值，改了语言下一句就生效
     void (async () => {
-      const programId = useAppStore.getState().config.live.activeProgramId
-      const session = programId ? await window.api.sessionConfig.latest(programId) : null
-      const result = await window.api.director.send(
-        payload,
-        id,
-        images.length > 0 ? images : undefined,
-        session
-          ? {
-              language: session.language,
-              instruction: session.instruction,
-              contentType: session.contentType,
-              endMode: session.endMode
-            }
-          : undefined
-      )
-      if (!result.ok) {
+      try {
+        const programId = useAppStore.getState().config.live.activeProgramId
+        const session = programId ? await window.api.sessionConfig.latest(programId) : null
+        const result = await window.api.director.send(
+          payload,
+          id,
+          images.length > 0 ? images : undefined,
+          session
+            ? {
+                language: session.language,
+                instruction: session.instruction,
+                contentType: session.contentType,
+                endMode: session.endMode
+              }
+            : undefined
+        )
+        if (!result.ok) {
+          setAwaiting(false)
+          upsert({
+            type: 'error',
+            id: `err-local-${Date.now()}`,
+            ts: Date.now(),
+            turnId: 'local',
+            message: result.error || '指令未能送达导演，请检查模型配置'
+          })
+          toast.error('指令没送达', { description: result.error })
+        }
+      } catch (error) {
         setAwaiting(false)
-        toast.error('指令没送达', { description: result.error })
+        const msg = error instanceof Error ? error.message : String(error)
+        upsert({
+          type: 'error',
+          id: `err-local-${Date.now()}`,
+          ts: Date.now(),
+          turnId: 'local',
+          message: `发送失败：${msg}`
+        })
+        toast.error('指令发送异常', { description: msg })
       }
     })()
   }
+
+  const retryLast = (): void => {
+    const text =
+      lastSentRef.current ||
+      [...entries].reverse().find((e): e is Extract<ChatEntry, { type: 'director' }> => e.type === 'director')?.text ||
+      ''
+    if (text) send(text)
+  }
+  const retryLastRef = useRef(retryLast)
+  useEffect(() => {
+    retryLastRef.current = retryLast
+  })
+  const retryLastStable = useCallback(() => retryLastRef.current(), [])
 
   const answerAsk = (message: DirectorMessage, answer: string): void => {
     upsert({ type: 'ask', id: message.id, ts: message.ts, message: { ...message, answered: answer } })
@@ -1383,9 +1487,10 @@ export function DirectorConsole({ active, onUnread }: { active: boolean; onUnrea
         entry={row.entry}
         dayLabel={dayLabel}
         isTail={isTail}
-        running={agent.state === 'running'}
+        running={agent.state === 'running' && Boolean(agent.busy)}
         restored={restoredRef.current.has(row.entry.id)}
         onAnswer={answerAskStable}
+        onRetry={retryLastStable}
       />
     )
   }
@@ -1505,10 +1610,13 @@ export function DirectorConsole({ active, onUnread }: { active: boolean; onUnrea
             </Button>
             <div className="ml-auto flex items-center gap-1">
               <ContextMeter tokens={agent.contextTokens} window={agent.contextWindow} />
-              {agent.busy ? (
+              {agent.busy || awaiting ? (
                 <Button
                   size="icon-sm"
-                  onClick={() => void window.api.agent.abort()}
+                  onClick={() => {
+                    setAwaiting(false)
+                    void window.api.agent.abort()
+                  }}
                   title="停止这一轮生成（会话保留，可继续对话）"
                 >
                   <Square className="fill-current" />

@@ -38,10 +38,13 @@ const MAX_QUEUE_BYTES = SAMPLE_RATE * BYTES_PER_SAMPLE * 2
 const LEVEL_EVERY_FRAMES = 3
 /** 每 5 片（250ms）推一次主槽播放进度（预制节目进度条用） */
 const PROGRESS_EVERY_FRAMES = 5
-const DUCK_DEPTH_DB = 14
+const DUCK_DEPTH_DB = 13
 const DEFAULT_DUCK_RATIO = 10 ** (-DUCK_DEPTH_DB / 20)
-/** BGM 增益平滑系数（每片逼近目标，避免 ducking 切换咔哒） */
-const BGM_SMOOTH = 0.3
+/** BGM 增益闪避平滑：人声开口快速下潜（attack），换气停顿缓慢浮回（release），消除抽吸感 */
+const BGM_ATTACK = 0.45
+const BGM_RELEASE = 0.12
+/** 无 BGM 时叠加的极微弱室内舒适底噪（约 -62 dBFS），防止段间跌进绝对真空黑寂 */
+const ROOM_TONE_AMP = 26
 /** 电平显示放大（与旧渲染层口径一致，UI 电平条不跳变） */
 const LEVEL_DISPLAY_GAIN = 2.5
 
@@ -209,6 +212,9 @@ export class AudioPipeline {
   private bgmPos = 0
   private bgmVolume = 0.3
   private bgmGain = 0
+  /** 极微弱室内底噪低通滤波状态（无 BGM 时消除数字死静音感） */
+  private roomToneState = 0
+  private roomToneSeed = 0x13579bdf
 
   private seq = 0
   private framesSinceLevel = 0
@@ -646,19 +652,27 @@ export class AudioPipeline {
     const aiGain = this.muted ? 0 : this.masterVolume
     const bgm = this.bgm
     if (bgm) {
-      // 紧急静音要立刻哑掉（不淡出），恢复才走平滑，避免 BGM 突然回来"啪"一下
+      // 紧急静音要立刻哑掉（不淡出），正常人声下潜快、停顿回弹柔，听感更自然
       if (this.muted) this.bgmGain = 0
       else {
         const target = this.bgmVolume * (this.duckingEnabled && ttsTalking ? this.duckRatio : 1)
-        this.bgmGain += (target - this.bgmGain) * BGM_SMOOTH
+        const alpha = target < this.bgmGain ? BGM_ATTACK : BGM_RELEASE
+        this.bgmGain += (target - this.bgmGain) * alpha
       }
     }
+    const addRoomTone = !bgm && !this.muted && ttsTalking
     for (let i = 0; i + 1 < CHUNK_BYTES; i += BYTES_PER_SAMPLE) {
       let value = tts.readInt16LE(i) * aiGain
       if (bgm) {
         value += bgm.readInt16LE(this.bgmPos) * this.bgmGain
         this.bgmPos += BYTES_PER_SAMPLE
         if (this.bgmPos >= bgm.length) this.bgmPos = 0
+      } else if (addRoomTone) {
+        // 极低电平一阶低通粉红感底噪（约 -62 dBFS），仅在无 BGM 播放期间伴随人声消除真空断层
+        this.roomToneSeed = (Math.imul(this.roomToneSeed, 1664525) + 1013904223) >>> 0
+        const white = (this.roomToneSeed / 0x80000000 - 1) * ROOM_TONE_AMP
+        this.roomToneState = this.roomToneState * 0.88 + white * 0.12
+        value += this.roomToneState * aiGain
       }
       out.writeInt16LE(clamp16(value), i)
     }

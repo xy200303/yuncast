@@ -1,33 +1,34 @@
 import { create } from 'zustand'
-import type { DraftUnit, PoolItem } from '../../../shared/types'
+import type { DraftUnit, LiveComment, LiveInboxEvent, PoolItem } from '../../../shared/types'
 
 /**
  * 直播台（工作台）的界面状态。
- *
- * 为什么要单独一个 store：以前这些都塞在 1800 行的 LivePage 里（useState 十几个），
- * 切页不卸载、事件订阅和派生数据混在一起，改一处经常牵连另一处。
- * 这里只放**本场界面状态**：
- * - history：已播条目（池快照只给未播，历史要靠 pool.recent-played 拉一次）
- * - displayMode / density：显示偏好（跨场记住）
- * 池快照本身仍归 useAppStore（全局一条广播流），避免两处真值。
+ * - drafts / history：单轨剧本与播出历史
+ * - comments / inboxEvents：直播间实时评论与事件（供右侧场控「直播互动」Tab 使用）
+ * - displayMode / density / showMarkup：阅读偏好（跨场记住）
  */
 
 export type DisplayMode = 'target' | 'zh' | 'both'
 export type Density = 'comfortable' | 'compact'
 
-// v2：默认改成「双显」，换键让老用户也吃到新默认（旧 v1 里存的 target 不再生效）
-const PREFS_KEY = 'yuncast.live.prefs:v2'
+const PREFS_KEY = 'yuncast.live.prefs:v3'
 
-type Prefs = { displayMode: DisplayMode; density: Density }
+type Prefs = { displayMode: DisplayMode; density: Density; showMarkup: boolean }
 
 function readPrefs(): Prefs {
   try {
     const raw = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '')
-    if (raw?.displayMode && raw?.density) return raw as Prefs
+    if (raw?.displayMode && raw?.density) {
+      return {
+        displayMode: raw.displayMode,
+        density: raw.density,
+        showMarkup: Boolean(raw.showMarkup)
+      }
+    }
   } catch {
     // 没存过或存坏了：用默认
   }
-  return { displayMode: 'both', density: 'comfortable' }
+  return { displayMode: 'target', density: 'comfortable', showMarkup: false }
 }
 
 function writePrefs(prefs: Prefs): void {
@@ -39,20 +40,22 @@ function writePrefs(prefs: Prefs): void {
 }
 
 interface LiveState {
-  /** 已播条目（新→旧，展示时再倒过来） */
-  /** 未开播时展示的底稿（开播前就是"待播内容"） */
   drafts: DraftUnit[]
   history: PoolItem[]
   historyLoading: boolean
+  comments: LiveComment[]
+  inboxEvents: LiveInboxEvent[]
   displayMode: DisplayMode
   density: Density
+  showMarkup: boolean
   setDisplayMode: (mode: DisplayMode) => void
   setDensity: (density: Density) => void
-  /** 拉最近已播（切回直播台/开播后调用；失败不抛，界面按空历史处理） */
+  setShowMarkup: (show: boolean) => void
+  pushComment: (comment: LiveComment) => void
+  clearComments: () => void
+  setInboxEvents: (events: LiveInboxEvent[]) => void
   loadHistory: (count?: number) => Promise<void>
-  /** 收播/换项目：把本场的已播历史清掉，卡片流回到「稿子」态，不混上一场 */
   resetLive: () => void
-  /** 拉节目底稿（未开播时卡片流与水位条都看它） */
   loadDrafts: (programId: string) => Promise<void>
 }
 
@@ -60,15 +63,25 @@ export const useLiveStore = create<LiveState>((set, get) => ({
   drafts: [],
   history: [],
   historyLoading: false,
+  comments: [],
+  inboxEvents: [],
   ...readPrefs(),
   setDisplayMode: (displayMode) => {
     set({ displayMode })
-    writePrefs({ displayMode, density: get().density })
+    writePrefs({ displayMode, density: get().density, showMarkup: get().showMarkup })
   },
   setDensity: (density) => {
     set({ density })
-    writePrefs({ displayMode: get().displayMode, density })
+    writePrefs({ displayMode: get().displayMode, density, showMarkup: get().showMarkup })
   },
+  setShowMarkup: (showMarkup) => {
+    set({ showMarkup })
+    writePrefs({ displayMode: get().displayMode, density: get().density, showMarkup })
+  },
+  pushComment: (comment) =>
+    set((state) => ({ comments: [...state.comments.slice(-99), comment] })),
+  clearComments: () => set({ comments: [] }),
+  setInboxEvents: (inboxEvents) => set({ inboxEvents }),
   loadDrafts: async (programId) => {
     if (!('api' in window) || !programId) {
       set({ drafts: [] })

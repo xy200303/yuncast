@@ -28,7 +28,7 @@ export const openAiProvider: LlmProviderDef = {
   id: 'openai',
   label: 'OpenAI',
   icon: 'openai',
-  note: '官方 API · GPT-4o / GPT-5 系（默认 Responses 协议，可在下方切换）',
+  note: 'OpenAI 官方及 Responses / Completions 兼容端点',
   // 目录里最老的 GPT-4o 也有 128k，兜底按它填；具体型号以 modelContextWindows 预填为准
   capabilities: { tools: true, streaming: true, contextWindow: 128_000 },
   defaultApi: 'responses',
@@ -38,14 +38,18 @@ export const openAiProvider: LlmProviderDef = {
       label: 'API Key',
       type: 'password',
       secret: true,
-      placeholder: 'sk-…',
+      placeholder: 'sk-…'
     },
     {
       key: 'baseUrl',
-      label: '自定义 API 地址（留空走官方地址）',
+      label: 'API 地址',
       type: 'text',
       placeholder: DEFAULT_BASE_URL
     }
+  ],
+  endpointPresets: [
+    { label: 'OpenAI 官方 · Responses', protocol: 'responses', baseUrl: DEFAULT_BASE_URL },
+    { label: 'OpenAI 官方 · Completions', protocol: 'completions', baseUrl: DEFAULT_BASE_URL }
   ],
   defaultModel: 'gpt-4o-mini',
   modelSuggestions: Object.keys(MODEL_CONTEXT_WINDOWS),

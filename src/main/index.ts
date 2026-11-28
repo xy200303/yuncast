@@ -140,7 +140,7 @@ import { SessionRecorder } from './services/SessionRecorder'
 import { policyFor } from './services/broadcastPolicy'
 import { ExportService } from './services/ExportService'
 import { UpdateService } from './services/UpdateService'
-import { listProviderModels, testModelConnection } from './services/llmModel'
+import { fetchConnectionModels, listProviderModels, testModelConnection } from './services/llmModel'
 import { friendlyError } from './services/errorTranslate'
 import { installVirtualCable } from './services/VirtualCable'
 import { getLlmProvider, getTtsProvider, listLlmProviders, listTtsProviders, secretFieldKeys, ttsSecretFieldKeys } from './services/providers/registry'
@@ -799,7 +799,9 @@ function registerIpc(
     }
   )
 
-  ipcMain.handle(IPC.poolRevise, (_e, id: string, text: string) => guard(() => pool.revise(id, text)))
+  ipcMain.handle(IPC.poolRevise, (_e, id: string, text: string, voiceId?: string) =>
+    guard(() => pool.revise(id, text, voiceId ? { voiceId: resolveVoiceRef(storage, voiceId) } : undefined))
+  )
   // 提到队首：只动未播条目的顺序（正在播的不受影响）
   ipcMain.handle(IPC.poolPromote, (_e, id: string) =>
     guard(() => {
@@ -881,6 +883,9 @@ function registerIpc(
   })
 
   // ---------- 语音合成的供应商接入（设置 → 语音合成） ----------
+  ipcMain.handle(IPC.ttsListRemoteVoices, (_e, connectionId: string, query?: string) =>
+    tts.fetchRemoteVoices(String(connectionId ?? ''), query ? String(query) : undefined)
+  )
   ipcMain.handle(IPC.ttsConnectionList, () => storage.ttsConnectionListSafe())
   ipcMain.handle(IPC.ttsConnectionSave, (_e, input: TtsConnectionInput) => {
     try {
@@ -963,14 +968,36 @@ function registerIpc(
         providerId,
         params,
         models,
-        modelContextWindows: {},
-        modelThinkingLevels: {},
-        modelParams: {},
+        modelContextWindows: input?.modelContextWindows ?? {},
+        modelThinkingLevels: input?.modelThinkingLevels ?? {},
+        modelParams: input?.modelParams ?? {},
         createdAt: existing?.createdAt ?? 0,
         updatedAt: existing?.updatedAt ?? 0
       },
       input?.model ? String(input.model) : undefined
     )
+  })
+  // 从表单当前配置拉取远端 /models 可用模型列表（密钥留空沿用已保存的）
+  ipcMain.handle(IPC.modelFetchModels, async (_e, input: Partial<ModelConnectionInput>) => {
+    const providerId = String(input?.providerId ?? '')
+    if (!getLlmProvider(providerId)) return { ok: false, error: '服务商不认识：重新选一家' }
+    const existing = input?.id ? storage.connectionGet(String(input.id)) : null
+    const params: Record<string, string | number | boolean> = { ...(input?.params ?? {}) }
+    for (const key of secretFieldKeys(providerId)) {
+      if (String(params[key] ?? '') === '') params[key] = existing?.params[key] ?? ''
+    }
+    return fetchConnectionModels({
+      id: existing?.id ?? 'fetch-unsaved',
+      name: String(input?.name ?? ''),
+      providerId,
+      params,
+      models: [],
+      modelContextWindows: {},
+      modelThinkingLevels: {},
+      modelParams: {},
+      createdAt: existing?.createdAt ?? 0,
+      updatedAt: existing?.updatedAt ?? 0
+    })
   })
   ipcMain.handle(IPC.providersLlmList, () => listLlmProviders())
   ipcMain.handle(IPC.providersTtsList, () => listTtsProviders())
@@ -1208,6 +1235,19 @@ function registerIpc(
   const tempUpload = new TempUploadService()
   audioStyle = new AudioStyleService(storage, tempUpload)
   ipcMain.handle(IPC.voiceUploadTemp, (_e, filePath: string) => tempUpload.upload(String(filePath ?? '')))
+  ipcMain.handle(
+    IPC.voiceAnalyzeStyle,
+    async (_e, input: { samplePath?: string; sampleUrl?: string; focus?: string }) => {
+      if (!audioStyle) {
+        return { ok: false, style: '', styleDna: '', model: '', error: '音频风格服务未初始化' }
+      }
+      return audioStyle.extractStyleDna({
+        samplePath: input?.samplePath,
+        sampleUrl: input?.sampleUrl,
+        focus: input?.focus
+      })
+    }
+  )
 
   // ---------- 知识库 ----------
   ipcMain.handle(IPC.knowledgeProductList, () => knowledge.listMaterials())
@@ -1519,9 +1559,31 @@ function registerIpc(
   )
   ipcMain.handle(
     IPC.draftUnitSynthesize,
-    async (_e, id: string, voiceId?: string, params?: { delivery?: string; rate?: number; pitch?: number; speaker?: string }) => {
+    async (
+      _e,
+      id: string,
+      voiceId?: string,
+      params?: {
+        delivery?: string
+        rate?: number
+        pitch?: number
+        emotion?: string
+        ttsParams?: Record<string, string | number>
+        speaker?: string
+      }
+    ) => {
       try {
         return await draftUnits.synthesizeOne(String(id), resolveVoiceRef(storage, voiceId), params)
+      } catch (error) {
+        return { ok: false, error: friendlyError(error) }
+      }
+    }
+  )
+  ipcMain.handle(
+    IPC.draftUnitPolish,
+    async (_e, id: string, mode: 'oral' | 'casual' | 'concise' | 'pause') => {
+      try {
+        return await agent.polishDraftUnit(String(id), mode)
       } catch (error) {
         return { ok: false, error: friendlyError(error) }
       }

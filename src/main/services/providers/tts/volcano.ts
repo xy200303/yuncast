@@ -14,41 +14,39 @@ import { seedTts1Voices, seedTts2Voices } from './voices.volcano'
  *  接入级静态底色，agent 每条话术的 delivery 会覆盖它（TtsService.withPerformance） */
 const CONTEXT_INSTRUCTION_PARAM: ParamSpec = {
   key: 'instruction',
-  label: '语音指令（风格底色）',
+  label: '默认语音指令',
   type: 'text',
-  help: '如「用热情爽朗的语气说」；不计费；每条话术的 delivery 会覆盖它'
+  help: '如「用热情爽朗的口语说」；不计费，单条话术的 delivery 会覆盖它'
 }
 
-/** 火山全模型共用的合成参数（V3 req_params / audio_params / additions）。
- *  speech_rate/pitch/silence_duration 是接入默认，agent 可按条覆盖（语速/音调） */
 function volcanoParams(extra: ParamSpec[] = []): ParamSpec[] {
   return [
     {
       key: 'speech_rate',
-      label: '语速（接入默认，agent 可按条覆盖）',
+      label: '默认语速',
       type: 'number',
       min: -50,
       max: 100,
       default: 0,
-      help: '0 为原速；[-50, 100] 对应 0.5x - 2x'
+      help: '0 为原速；[-50, 100] 对应 0.5x~2.0x，单条话术可覆盖'
     },
-    { key: 'loudness_rate', label: '音量', type: 'number', min: -50, max: 100, default: 0 },
+    { key: 'loudness_rate', label: '音量增益', type: 'number', min: -50, max: 100, default: 0 },
     {
       key: 'pitch',
-      label: '音调（半音，接入默认，agent 可按条覆盖）',
+      label: '默认音调',
       type: 'number',
       min: -12,
       max: 12,
       default: 0,
-      help: '对应 additions.post_process.pitch'
+      help: '半音 [-12, 12]，对应 post_process.pitch'
     },
     {
       key: 'silence_duration',
-      label: '句尾静音（毫秒）',
+      label: '句尾静音 (ms)',
       type: 'number',
       min: 0,
       default: 0,
-      help: '0 为不额外留白；段落之间的停顿也可以用 pauseAfterMs / <pause> 标记'
+      help: '0 为不额外留白；段间停顿优先由 pauseAfterMs / <pause> 控制'
     },
     {
       key: 'format',
@@ -56,14 +54,14 @@ function volcanoParams(extra: ParamSpec[] = []): ParamSpec[] {
       type: 'select',
       default: 'mp3',
       options: [
-        { value: 'mp3', label: 'MP3（兼容最好）' },
-        { value: 'ogg_opus', label: 'OGG（Opus）' },
-        { value: 'pcm', label: 'PCM（免解码）' }
+        { value: 'mp3', label: 'MP3' },
+        { value: 'ogg_opus', label: 'OGG (Opus)' },
+        { value: 'pcm', label: 'PCM' }
       ]
     },
     {
       key: 'sample_rate',
-      label: '采样率（Hz）',
+      label: '采样率 (Hz)',
       type: 'select',
       default: '24000',
       options: ['8000', '16000', '22050', '24000', '32000', '44100', '48000'].map((value) => ({
@@ -73,9 +71,9 @@ function volcanoParams(extra: ParamSpec[] = []): ParamSpec[] {
     },
     {
       key: 'emotion',
-      label: '情感（可选）',
+      label: '默认情感',
       type: 'text',
-      help: '按音色支持，如 happy / angry / sad；留空不指定'
+      help: '按音色支持填写，如 happy / angry / sad；留空不指定'
     },
     { key: 'emotion_scale', label: '情感强度', type: 'number', min: 1, max: 5, default: 4 },
     ...extra
@@ -111,12 +109,12 @@ const models: TtsModelSpec[] = [
         key: 'model',
         label: '复刻版本',
         type: 'select',
-        default: 'seed-tts-2.0-standard',
+        default: 'seed-tts-2.0-expressive',
         options: [
-          { value: 'seed-tts-2.0-standard', label: 'standard（标准）' },
-          { value: 'seed-tts-2.0-expressive', label: 'expressive（表现力：支持 cot 局部情绪标签）' }
+          { value: 'seed-tts-2.0-expressive', label: 'expressive（表现力推荐：支持局部情绪标签）' },
+          { value: 'seed-tts-2.0-standard', label: 'standard（标准）' }
         ],
-        help: 'expressive 自动开 cot 标签解析：文案里 <cot text=情绪>句子</cot> 只给该句套情绪（含标签单句 ≤64 字）'
+        help: 'expressive 自动开启 cot 情绪标签解析，真人感与起伏表现明显更好'
       }
     ]),
     voices: []

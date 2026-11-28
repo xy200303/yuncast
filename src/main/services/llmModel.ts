@@ -1,8 +1,15 @@
-import type { Model, SimpleStreamOptions, TranscriptContext } from '@earendil-works/pi-ai'
+import { normalizeContext, type Model, type SimpleStreamOptions, type TranscriptContext, type UserMessage } from '@earendil-works/pi-ai'
 import { streamSimple as streamCompletions } from '@earendil-works/pi-ai/api/openai-completions'
 import { streamSimple as streamResponses } from '@earendil-works/pi-ai/api/openai-responses'
 import { streamSimple as streamAnthropic } from '@earendil-works/pi-ai/api/anthropic-messages'
-import { type DirectorConfig, type ModelConnection, type ThinkingLevelChoice } from '../../shared/types'
+import { streamSimple as streamGoogle } from '@earendil-works/pi-ai/api/google-generative-ai'
+import {
+  type DirectorConfig,
+  type ModelConnection,
+  type ModelFetchResult,
+  type ModelTestResult,
+  type ThinkingLevelChoice
+} from '../../shared/types'
 import {
   connectionFirstModel,
   getLlmProvider,
@@ -11,12 +18,15 @@ import {
   type LlmApi,
   type ResolvedModel
 } from './providers/registry'
+import { translateError } from './errorTranslate'
 import type { StorageService } from './StorageService'
 
 const MODEL_MISSING_HINT = '还没给导演配大脑：到设置 → 语言模型，给导演选一个接入和模型'
 
-/** 连通性测试的超时（本地服务拉不起来时不要让 UI 一直转） */
-const TEST_TIMEOUT_MS = 10_000
+/** 真实调用测试超时（ms） */
+const TEST_TIMEOUT_MS = 18_000
+/** 拉取远端模型列表超时（ms） */
+const FETCH_MODELS_TIMEOUT_MS = 10_000
 
 /** 上下文窗口兜底值：服务商没声明、接入上也没配模型级窗口时用 */
 const FALLBACK_CONTEXT_WINDOW = 128_000
@@ -77,9 +87,24 @@ export interface PreparedLlm {
 }
 
 /**
- * 按模型的 api 协议分发到对应的 pi-ai 流实现（openai-completions / openai-responses / anthropic-messages）。
- * options.reasoning（pi-agent-core 从 thinkingLevel 映射来）三个实现都认：
- * completions 解析 reasoning_content，responses 映射 reasoning.effort，anthropic 映射 thinking budget。
+ * 规整 Base URL：去掉尾部斜杠与常见的误填子路径（如把 /chat/completions 或 /v1/messages 一起粘了进来），
+ * 减少因路径拼接导致的 404。
+ */
+function normalizeBaseUrl(raw: string, api: LlmApi): string {
+  let url = raw.trim().replace(/\/+$/, '')
+  if (api === 'openai-completions') {
+    url = url.replace(/\/chat\/completions$/i, '')
+  } else if (api === 'openai-responses') {
+    url = url.replace(/\/responses$/i, '')
+  } else if (api === 'anthropic-messages') {
+    url = url.replace(/\/v1\/messages$/i, '').replace(/\/messages$/i, '')
+  }
+  return url
+}
+
+/**
+ * 按模型的四大标准协议分发到对应的 pi-ai 流实现：
+ * openai-completions / openai-responses / anthropic-messages / google-generative-ai。
  */
 export function streamLlmModel(
   model: Model<LlmApi>,
@@ -92,11 +117,14 @@ export function streamLlmModel(
   if (model.api === 'anthropic-messages') {
     return streamAnthropic(model as Model<'anthropic-messages'>, context, options)
   }
+  if (model.api === 'google-generative-ai') {
+    return streamGoogle(model as Model<'google-generative-ai'>, context, options)
+  }
   return streamCompletions(model as Model<'openai-completions'>, context, options)
 }
 
 /**
- * LLM 会话准备（导演会话用，直播/写稿同一条装配线）：
+ * LLM 会话准备（导演会话用，直播/写稿/真实模型测试同一条装配线）：
  * 接入配置 → 手工构造 Model 对象。地址/密钥/模型名由 manifest 的 toModelConfig 给出，
  * 协议由接入级配置 params.apiProtocol 决定（缺省走服务商预设 defaultApi）。
  */
@@ -104,9 +132,11 @@ export async function prepareLlmModel(resolved: ResolvedModel): Promise<Prepared
   const def = getLlmProvider(resolved.providerId)
   if (!def) throw new Error(`不认识的服务商：${resolved.providerId}（到设置 → 语言模型里重新选一个）`)
 
-  const { baseUrl, apiKey, model: modelId } = def.toModelConfig(resolved.params, resolved.model)
+  const { baseUrl: rawBaseUrl, apiKey, model: modelId } = def.toModelConfig(resolved.params, resolved.model)
   if (!modelId) throw new Error(`还没选模型：${def.label}（设置 → 语言模型里给它加一个模型）`)
   const api = resolveLlmApi(def, resolved.params)
+  const baseUrl = normalizeBaseUrl(rawBaseUrl, api)
+  if (!baseUrl) throw new Error(`还没填 API 地址（${def.label}）`)
 
   const contextWindow = resolved.contextWindow ?? def.capabilities.contextWindow ?? FALLBACK_CONTEXT_WINDOW
   const thinkingLevel: ThinkingLevelChoice = resolved.thinkingLevel ?? 'off'
@@ -137,78 +167,147 @@ export async function prepareLlmModel(resolved: ResolvedModel): Promise<Prepared
 }
 
 /**
- * 接入连通性测试：按接入协议打一个最小请求
- * （completions → /chat/completions，responses → /responses，anthropic → /v1/messages）。
- * 调用方一般逐个模型测（界面就是这么做的）；没指定就用列表第一个。
- * 不走 pi（那里没有「测试」入口），错误翻成中文给 UI。
+ * 真实模型调用测试（所测即所得）：
+ * 复用运行时的 prepareLlmModel + streamLlmModel（走 pi-ai 四大标准协议的真实流式链路），
+ * 实测首字延迟（TTFT）、总耗时与真实回复文本——避免手写简化 fetch 误判“假 200”或漏检协议不兼容。
  */
 export async function testModelConnection(
   connection: ModelConnection,
   model?: string
-): Promise<{ ok: boolean; error?: string; latencyMs?: number }> {
+): Promise<ModelTestResult> {
   const def = getLlmProvider(connection.providerId)
   if (!def) return { ok: false, error: `不认识的服务商：${connection.providerId}` }
-  // 必填凭据是空的就别发请求了：空密钥打出去只会换回 401，错误会误导成「密钥填错了」，
-  // 真实原因往往是凭据根本没存上/读不出来（比如换机后旧系统密文解不开）
   const missing = def.configFields.filter(
     (field) => field.secret && !field.optional && !String(connection.params[field.key] ?? '').trim()
   )
   if (missing.length > 0) {
     return {
       ok: false,
-      error: `这条接入的${missing.map((f) => f.label).join('、')}是空的：没填，或保存的凭据读不出来——重填一次再测`
+      error: `这条接入的 ${missing.map((f) => f.label).join('、')} 为空：请先填写后再测试`
     }
   }
   const target = (model ?? '').trim() || connectionFirstModel(connection, def)
-  const cfg = def.toModelConfig(connection.params, target)
-  if (!cfg.model) return { ok: false, error: `还没有模型（${def.label}）：先加一个模型再测` }
-  const api = resolveLlmApi(def, connection.params)
+  if (!target) return { ok: false, error: `还没有模型（${def.label}）：先加一个模型再测` }
 
-  const base = cfg.baseUrl.replace(/\/+$/, '')
-  // Responses 协议要求 max_output_tokens ≥ 16（GPT-5 系思考模型更低会直接 400）
-  const url =
-    api === 'openai-responses'
-      ? `${base}/responses`
-      : api === 'anthropic-messages'
-        ? `${base}/v1/messages`
-        : `${base}/chat/completions`
-  const body =
-    api === 'openai-responses'
-      ? { model: cfg.model, input: 'ping', max_output_tokens: 16 }
-      : api === 'anthropic-messages'
-        ? { model: cfg.model, max_tokens: 16, messages: [{ role: 'user', content: 'ping' }] }
-        : { model: cfg.model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 }
   const startedAt = Date.now()
+  let ttftMs: number | undefined
   try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        // anthropic 协议走 x-api-key + 版本头（与 Claude Code 接第三方端点同一套）；其余走 Bearer
-        ...(api === 'anthropic-messages'
-          ? { 'x-api-key': cfg.apiKey, 'anthropic-version': '2023-06-01' }
-          : cfg.apiKey
-            ? { Authorization: `Bearer ${cfg.apiKey}` }
-            : {})
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(TEST_TIMEOUT_MS)
+    const prepared = await prepareLlmModel({
+      connectionId: connection.id,
+      providerId: connection.providerId,
+      params: connection.params,
+      model: target,
+      thinkingLevel: connection.modelThinkingLevels?.[target] ?? 'off',
+      advanced: {
+        ...(connection.modelParams?.[target] ?? {}),
+        // 测试只要求简短回复，上限给 64 避免思考模型或网关报 max_tokens 过小
+        maxTokens: Math.min(256, Math.max(64, connection.modelParams?.[target]?.maxTokens ?? 64))
+      }
     })
-    if (res.status === 401 || res.status === 403) {
-      return { ok: false, error: '鉴权失败：检查 API Key，或该密钥没开通这个模型' }
+    const ping: UserMessage = {
+      role: 'user',
+      content: [{ type: 'text', text: '请只回复 OK' }],
+      timestamp: Date.now()
     }
-    if (res.status === 404) {
-      return { ok: false, error: `地址或模型名不对（404）：${url}` }
+    const stream = streamLlmModel(prepared.model, normalizeContext({ messages: [ping] }), {
+      apiKey: prepared.apiKey,
+      timeoutMs: TEST_TIMEOUT_MS,
+      maxRetries: 0
+    })
+    for await (const ev of stream) {
+      if (ttftMs === undefined && (ev.type === 'text_delta' || ev.type === 'thinking_delta')) {
+        ttftMs = Date.now() - startedAt
+      }
     }
-    if (!res.ok) {
-      return { ok: false, error: `服务商返回 ${res.status}：${(await res.text()).slice(0, 200)}` }
+    const finalMsg = await stream.result()
+    const latencyMs = Date.now() - startedAt
+    if (finalMsg.stopReason === 'error') {
+      const raw = finalMsg.errorMessage || '模型返回错误（无详情）'
+      const { friendly, detail } = translateError(raw)
+      return { ok: false, error: friendly, detail: detail !== friendly ? detail : undefined, latencyMs }
     }
-    return { ok: true, latencyMs: Date.now() - startedAt }
+    const textReply = finalMsg.content
+      .map((part) => (part.type === 'text' ? part.text : ''))
+      .join('')
+      .trim()
+    const thinkingReply = finalMsg.content
+      .map((part) => (part.type === 'thinking' ? part.thinking : ''))
+      .join('')
+      .trim()
+    const reply = (textReply || thinkingReply).replace(/\s+/g, ' ').slice(0, 60)
+    if (!reply && finalMsg.stopReason !== 'stop' && finalMsg.stopReason !== 'length') {
+      return {
+        ok: false,
+        error: '接口未返回有效回复内容，请检查 API 协议、地址与模型名是否匹配',
+        latencyMs
+      }
+    }
+    return { ok: true, latencyMs, ttftMs: ttftMs ?? latencyMs, reply: reply || 'OK' }
   } catch (error) {
-    if (error instanceof Error && error.name === 'TimeoutError') {
-      return { ok: false, error: `超时（${TEST_TIMEOUT_MS / 1000} 秒没响应）：检查网络，或本地服务是否在跑` }
+    const raw = error instanceof Error ? error.message : String(error)
+    const { friendly, detail } = translateError(raw)
+    return {
+      ok: false,
+      error: friendly,
+      detail: detail !== friendly ? detail : undefined,
+      latencyMs: Date.now() - startedAt
     }
-    const message = error instanceof Error ? error.message : String(error)
-    return { ok: false, error: `地址不通：${message.slice(0, 200)}` }
+  }
+}
+
+/**
+ * 从远端 /models 接口拉取可用模型列表（支持四大协议的标准模型列表端点）。
+ * 失败时给出清晰提示，不影响手动输入或从内置建议选择。
+ */
+export async function fetchConnectionModels(connection: ModelConnection): Promise<ModelFetchResult> {
+  const def = getLlmProvider(connection.providerId)
+  if (!def) return { ok: false, error: `不认识的服务商：${connection.providerId}` }
+  const cfg = def.toModelConfig(connection.params, '')
+  const api = resolveLlmApi(def, connection.params)
+  const base = normalizeBaseUrl(cfg.baseUrl, api)
+  if (!base) return { ok: false, error: '请先填写 API 地址' }
+
+  try {
+    let url: string
+    const headers: Record<string, string> = {}
+    if (api === 'google-generative-ai') {
+      url = `${base}/models${cfg.apiKey ? `?key=${encodeURIComponent(cfg.apiKey)}` : ''}`
+    } else if (api === 'anthropic-messages') {
+      url = base.endsWith('/v1') ? `${base}/models` : `${base}/v1/models`
+      if (cfg.apiKey) headers['x-api-key'] = cfg.apiKey
+      headers['anthropic-version'] = '2023-06-01'
+    } else {
+      url = `${base}/models`
+      if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`
+    }
+
+    const res = await fetch(url, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(FETCH_MODELS_TIMEOUT_MS)
+    })
+    if (!res.ok) {
+      const body = await res.text().catch(() => '')
+      const { friendly } = translateError(`${res.status} ${body.slice(0, 200)}`)
+      return { ok: false, error: `拉取模型失败（HTTP ${res.status}）：${friendly}` }
+    }
+    const json = (await res.json()) as {
+      data?: { id?: string }[]
+      models?: { name?: string; id?: string }[]
+    }
+    let ids: string[] = []
+    if (Array.isArray(json.data)) {
+      ids = json.data.map((item) => String(item?.id ?? '').trim()).filter(Boolean)
+    } else if (Array.isArray(json.models)) {
+      ids = json.models
+        .map((item) => String(item?.id ?? item?.name ?? '').replace(/^models\//, '').trim())
+        .filter(Boolean)
+    }
+    const unique = [...new Set(ids)].sort((a, b) => a.localeCompare(b))
+    if (unique.length === 0) return { ok: false, error: '该接口返回了空模型列表，请手动添加模型 ID' }
+    return { ok: true, models: unique }
+  } catch (error) {
+    const raw = error instanceof Error ? error.message : String(error)
+    return { ok: false, error: `拉取模型列表失败：${translateError(raw).friendly}` }
   }
 }

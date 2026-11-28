@@ -1,4 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { Loader2, RefreshCw } from 'lucide-react'
+import { toast } from 'sonner'
+import { Button } from '@/components/ui/button'
 import {
   Select,
   SelectContent,
@@ -70,6 +73,9 @@ export function UnifiedVoicePicker({
   const allConnections = useAppStore((s) => s.ttsConnections)
   const providers = useAppStore((s) => s.ttsProviders)
   const voices = useAppStore((s) => s.voices)
+  const remoteVoicesByConn = useAppStore((s) => s.remoteVoicesByConn)
+  const fetchRemoteVoices = useAppStore((s) => s.fetchRemoteVoices)
+  const [fetchingRemote, setFetchingRemote] = useState(false)
 
   // 可选范围按「接入 id 串」记忆：调用方常传内联数组，按引用算会在每次渲染时重算
   const scoped = connections ?? allConnections.filter((item) => item.usableModels.length > 0)
@@ -98,7 +104,9 @@ export function UnifiedVoicePicker({
     }
     const ref = parseManualVoice(id)
     if (ref && scope.some((item) => item.id === ref.connectionId)) {
-      return { connId: ref.connectionId, mdlId: ref.modelId, manual: true, draft: ref.voice }
+      const remoteList = remoteVoicesByConn[ref.connectionId] ?? []
+      const isKnownRemote = remoteList.some((v) => v.id === ref.voice)
+      return { connId: ref.connectionId, mdlId: ref.modelId, manual: !isKnownRemote, draft: ref.voice }
     }
     for (const connection of scope) {
       for (const modelId of connection.usableModels) {
@@ -115,7 +123,7 @@ export function UnifiedVoicePicker({
   const externalPick = useMemo(
     () => resolvePick(sourceId),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sourceId, scopeKey, voices, providers]
+    [sourceId, scopeKey, voices, providers, remoteVoicesByConn]
   )
 
   /**
@@ -134,6 +142,46 @@ export function UnifiedVoicePicker({
         ? sel.mdlId
         : (connection?.usableModels[0] ?? '')
   const spec = specOf(connection, modelId)
+  const providerDef = providers.find((item) => item.id === connection?.providerId)
+  const supportsDynamic = Boolean(providerDef?.supportsDynamicVoices)
+  const remoteVoices = connection ? (remoteVoicesByConn[connection.id] ?? []) : []
+
+  // 支持动态拉取的服务商（MiniMax / Fish Audio / ElevenLabs）：选中接入时自动拉一次最新云端音色
+  useEffect(() => {
+    if (!connection || !supportsDynamic) return
+    if (connection.id in remoteVoicesByConn) return
+    let alive = true
+    setFetchingRemote(true)
+    void fetchRemoteVoices(connection.id).finally(() => {
+      if (alive) setFetchingRemote(false)
+    })
+    return () => {
+      alive = false
+    }
+  }, [connection?.id, supportsDynamic, remoteVoicesByConn, fetchRemoteVoices])
+
+  const remoteGroups = useMemo(() => {
+    const grouped = new Map<string, typeof remoteVoices>()
+    for (const v of remoteVoices) {
+      const g = v.group || '云端音色'
+      const arr = grouped.get(g) ?? []
+      arr.push(v)
+      grouped.set(g, arr)
+    }
+    return [...grouped.entries()].map(([label, list]) => ({ label, voices: list }))
+  }, [remoteVoices])
+
+  const refreshRemote = async (): Promise<void> => {
+    if (!connection || fetchingRemote) return
+    setFetchingRemote(true)
+    try {
+      const res = await fetchRemoteVoices(connection.id)
+      if (res.ok) toast.success(`已同步 ${res.voices.length} 个云端音色`)
+      else toast.error('同步云端音色失败', { description: res.error })
+    } finally {
+      setFetchingRemote(false)
+    }
+  }
 
   /** 当前接入 + 模型下的已登记音色：克隆音色一组（音色库，ready 且有产物），目录分组原样展开 */
   const cloneVoices = useMemo(
@@ -286,27 +334,60 @@ export function UnifiedVoicePicker({
                 ))}
               </SelectGroup>
             )}
-            {spec?.voices.map(
+            {remoteGroups.map(
               (group) =>
                 group.voices.length > 0 && (
-                  <SelectGroup key={group.label}>
-                    <SelectLabel>{group.label}</SelectLabel>
-                    {group.voices.map((voice) => (
-                      <SelectItem key={voice.id} value={voice.id}>
-                        {voice.name}
-                      </SelectItem>
-                    ))}
+                  <SelectGroup key={`remote:${group.label}`}>
+                    <SelectLabel>{group.label}（云端实时）</SelectLabel>
+                    {group.voices.map((voice) => {
+                      const composite =
+                        connection && modelId
+                          ? formatManualVoice({ connectionId: connection.id, modelId, voice: voice.id })
+                          : voice.id
+                      return (
+                        <SelectItem key={composite} value={composite}>
+                          {voice.name}
+                        </SelectItem>
+                      )
+                    })}
                   </SelectGroup>
                 )
             )}
+            {remoteGroups.length === 0 &&
+              spec?.voices.map(
+                (group) =>
+                  group.voices.length > 0 && (
+                    <SelectGroup key={group.label}>
+                      <SelectLabel>{group.label}</SelectLabel>
+                      {group.voices.map((voice) => (
+                        <SelectItem key={voice.id} value={voice.id}>
+                          {voice.name}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  )
+              )}
             {allowManual && <SelectItem value={MANUAL_VALUE}>手动输入音色 ID…</SelectItem>}
-            {!allowManual && cloneVoices.length === 0 && (spec?.voices.length ?? 0) === 0 && !unknownId && (
+            {!allowManual && cloneVoices.length === 0 && remoteGroups.length === 0 && (spec?.voices.length ?? 0) === 0 && !unknownId && (
               <SelectItem value="__empty__" disabled>
-                这个模型下还没有已登记音色
+                {fetchingRemote ? '正在拉取云端音色…' : '这个模型下还没有已登记音色'}
               </SelectItem>
             )}
           </SelectContent>
         </Select>
+        {supportsDynamic && connection && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="size-8 shrink-0"
+            disabled={fetchingRemote}
+            title="从云端实时刷新可用音色列表"
+            onClick={() => void refreshRemote()}
+          >
+            {fetchingRemote ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+          </Button>
+        )}
       </div>
 
       {/* 当前生效模型能干什么：纯图标 + tooltip（含义见 lib/modelBadges），没能力位就不画这行 */}

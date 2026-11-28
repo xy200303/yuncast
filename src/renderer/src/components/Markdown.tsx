@@ -75,14 +75,15 @@ const TRANSLATIONS = {
  */
 const PROSE_CLASS = cn(
   'prose prose-sm max-w-none dark:prose-invert',
-  'text-[13px] leading-6',
-  'prose-p:my-1.5 prose-headings:mt-3 prose-headings:mb-1.5 prose-headings:font-semibold',
-  'prose-h1:text-[15px] prose-h2:text-[14px] prose-h3:text-[13.5px] prose-h4:text-[13px]',
-  'prose-ul:my-1.5 prose-ol:my-1.5 prose-li:my-0.5 prose-li:marker:text-muted-foreground',
-  'prose-code:rounded prose-code:bg-muted prose-code:px-1 prose-code:py-0.5 prose-code:text-[12px] prose-code:font-normal prose-code:before:content-none prose-code:after:content-none',
-  'prose-pre:my-2 prose-pre:rounded-lg prose-pre:border prose-pre:bg-muted/60 prose-pre:text-[12px]',
-  'prose-blockquote:my-2 prose-blockquote:border-l-2 prose-blockquote:font-normal prose-blockquote:not-italic',
-  'prose-table:my-2 prose-table:text-[12.5px] prose-th:px-2 prose-th:py-1 prose-td:px-2 prose-td:py-1'
+  'text-[12.5px] leading-[1.68] text-foreground/90',
+  'prose-p:my-1.5 prose-p:first:mt-0 prose-p:last:mb-0 prose-headings:mt-2.5 prose-headings:mb-1 prose-headings:font-semibold prose-headings:text-foreground',
+  'prose-h1:text-[14.5px] prose-h2:text-[13.5px] prose-h3:text-[13px] prose-h4:text-[12.5px]',
+  'prose-strong:font-semibold prose-strong:text-foreground',
+  'prose-ul:my-1.5 prose-ol:my-1.5 prose-li:my-1 prose-li:marker:font-medium prose-li:marker:text-primary/70',
+  'prose-code:rounded-md prose-code:bg-muted/80 prose-code:px-1.5 prose-code:py-0.5 prose-code:text-[11.5px] prose-code:font-normal prose-code:before:content-none prose-code:after:content-none',
+  'prose-pre:my-2 prose-pre:rounded-xl prose-pre:border prose-pre:bg-muted/50 prose-pre:text-[11.5px]',
+  'prose-blockquote:my-2 prose-blockquote:border-l-2 prose-blockquote:border-primary/40 prose-blockquote:bg-muted/30 prose-blockquote:py-0.5 prose-blockquote:pr-2 prose-blockquote:font-normal prose-blockquote:not-italic',
+  'prose-table:my-2 prose-table:text-[12px] prose-th:px-2 prose-th:py-1 prose-td:px-2 prose-td:py-1'
 )
 
 export function Markdown({ text, className }: { text: string; className?: string }) {

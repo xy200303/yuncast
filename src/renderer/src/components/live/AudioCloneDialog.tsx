@@ -145,7 +145,7 @@ export function AudioCloneDialog({
   }, [open])
 
   const pickAudio = async () => {
-    const picked = await window.api.dialog.pickFile('参考音频', ['mp3', 'wav', 'm4a', 'flac', 'ogg', 'webm'])
+    const picked = await window.api.dialog.pickFile('参考音频或视频', ['mp3', 'wav', 'm4a', 'mp4', 'flac', 'ogg', 'webm', 'mov'])
     if (!picked) return
     setSamplePath(picked)
     if (!voiceName.trim()) {
@@ -244,7 +244,8 @@ export function AudioCloneDialog({
           extractedStyle = analyzed.style.trim()
           extractedCatchphrases = (analyzed.catchphrases ?? '').trim()
           if (extractedStyle) nextInstruction = extractedStyle
-          if (analyzed.styleDna?.trim()) nextStyleDna = analyzed.styleDna.trim()
+          const resolvedDna = analyzed.styleDna?.trim() || (extractedStyle ? `说话基调：${extractedStyle}` : '')
+          if (resolvedDna) nextStyleDna = resolvedDna
           if (analyzed.rate !== undefined) nextTtsParams.rate = Math.round(analyzed.rate * 100) / 100
           if (analyzed.pitch !== undefined) nextTtsParams.pitch = Math.round(analyzed.pitch * 100) / 100
         }
@@ -353,7 +354,9 @@ export function AudioCloneDialog({
                   <p className="text-[11.5px] text-muted-foreground">
                     {recording
                       ? `正在录音… ${seconds} 秒（建议 10~20 秒清晰人声）`
-                      : '支持 MP3 / WAV / M4A，无背景音乐效果最佳'}
+                      : samplePath && /\.(mp4|mov|mkv)$/i.test(samplePath)
+                        ? '已选视频文件：将自动提取人声并统一转为 MP3（24kHz 单声道）用于复刻'
+                        : '支持 MP3 / WAV / M4A / MP4（视频自动转 MP3），无背景音乐效果最佳'}
                   </p>
                 </div>
               </div>
@@ -366,7 +369,7 @@ export function AudioCloneDialog({
                 )}
                 <Button size="sm" variant="outline" className="h-8 gap-1.5 text-xs" disabled={recording || Boolean(busyStep)} onClick={() => void pickAudio()}>
                   <Upload className="size-3.5" />
-                  {samplePath ? '重选文件' : '选择音频'}
+                  {samplePath ? '重选文件' : '选择音频 / MP4'}
                 </Button>
                 <Button
                   size="sm"

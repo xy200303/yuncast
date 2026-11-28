@@ -21,6 +21,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
+import { RecordIndicator, RecordMenuSub } from './live/RecordControl'
 import { useAppStore } from '../stores/useAppStore'
 import { useProjectStore } from '../stores/useProjectStore'
 import type { AppEditAction, AppViewAction } from '../../../shared/types'
@@ -29,10 +30,10 @@ const drag = { WebkitAppRegion: 'drag' } as CSSProperties
 const noDrag = { WebkitAppRegion: 'no-drag' } as CSSProperties
 
 /**
- * 现代单行标题栏（h-9，与 Windows 系统窗口按钮严格齐平）：
+ * 现代单行标题栏（h-9，与左侧边栏顶行与 Windows 系统窗口按钮严格齐平）：
  * - 左侧：项目切换器（切换/新建/打开/导入/导出）+ 精简 ⋯ 应用菜单（编辑/视图/关于）
  * - 中间：窗口拖动区
- * - 右侧：直播状态胶囊 + 右侧场控面板开关（导演 & 直播互动，Ctrl+J）
+ * - 右侧：直播状态胶囊（点击可直达「直播台」）
  */
 export function MenuBar({
   onCreateProject,
@@ -54,6 +55,7 @@ export function MenuBar({
   const currentProject = useProjectStore((s) => s.current)
   const openProject = useProjectStore((s) => s.open)
   const agent = useAppStore((s) => s.agent)
+  const setPage = useAppStore((s) => s.setPage)
   const running = agent.live === true
 
   return (
@@ -129,7 +131,7 @@ export function MenuBar({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {/* 精简应用菜单（收起老式 编辑/视图/帮助 顶栏） */}
+      {/* 精简应用菜单 */}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
@@ -181,19 +183,25 @@ export function MenuBar({
             </DropdownMenuSubContent>
           </DropdownMenuSub>
           <DropdownMenuSeparator />
+          <RecordMenuSub />
+          <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={onAbout}>关于小云播客坊</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {/* 右侧状态胶囊（导演与互动入口使用可拖动悬浮球） */}
+      {/* 右侧状态胶囊：录屏指示器 + 播出态直达直播台 */}
       {currentProject && (
         <div className="ml-auto flex items-center gap-1.5" style={noDrag}>
-          <span
+          <RecordIndicator />
+          <button
+            type="button"
+            onClick={() => setPage('onair')}
+            title="前往直播台"
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium',
+              'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors',
               running
-                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
-                : 'bg-muted/70 text-muted-foreground'
+                ? 'bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-400'
+                : 'bg-muted/70 text-muted-foreground hover:bg-muted'
             )}
           >
             <span
@@ -203,7 +211,7 @@ export function MenuBar({
               )}
             />
             {running ? '播出中' : '待开播'}
-          </span>
+          </button>
         </div>
       )}
     </div>

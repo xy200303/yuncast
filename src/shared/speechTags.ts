@@ -74,9 +74,8 @@ const COT_STYLE_TO_BAILIAN: [RegExp, string][] = [
   [/调皮|俏皮|顽皮|淘气|坏笑|playful|mischievous|teasing/i, 'mischievously'],
   [/共情|温柔|体贴|安慰|暖心|心疼|温情|gentle|warm|kind|empathetic|comforting/i, 'empathetic'],
   [/不情愿|勉强|无奈|被迫|reluctant|unwilling/i, 'reluctantly'],
-  [/严肃|认真|郑重|正经|庄重|serious|solemn|earnest/i, 'serious'],
-  [/非常慢|很慢|缓慢|慢慢|放缓|慢吞吞|缓缓|very slow|slowly|drawl/i, 'very slowly'],
-  [/非常快|很快|急促|飞快|加快|语速快|加速|very fast|rapid|urgent|quickly/i, 'very fast']
+  [/严肃|认真|郑重|正经|庄重|serious|solemn|earnest/i, 'serious']
+  // 注：刻意不映射 [very slowly] / [very fast] 极端语速标签——在双人/多人对话里会造成突然极慢拖腔或突然机关枪式加速
 ]
 
 /** 统一语法 tokenizer：cot 开/闭、fx、pause（裸 <pause> / <pause/> 按默认 500ms 容错） */
@@ -86,10 +85,13 @@ const MARKUP_RE =
 /** 裸 <pause>（没写毫秒）的默认停顿 */
 const DEFAULT_PAUSE_MS = 500
 
-/** 停顿毫秒 → 省略号个数：仅在无法物理分片拼接时（如单句流式）作轻量兜底 */
-function pauseToEllipsis(ms: number): string {
-  const beats = Math.max(1, Math.min(2, Math.round(ms / 500)))
-  return '……'.repeat(beats)
+/**
+ * 停顿毫秒 → 句内自然标点（仅在未物理分片时作轻量气口）：
+ * 绝不再转成「……」，因为 Qwen3-TTS / Seed-TTS 遇到省略号会把前一个字诡异拉长变超慢拖腔；
+ * 改用干净的逗号/句号，既保留气口又不破坏语速稳定性。
+ */
+function pauseToPunctuation(ms: number): string {
+  return ms >= 650 ? '。' : '，'
 }
 
 /**
@@ -196,7 +198,9 @@ export function compileSpeechMarkup(raw: string, target: SpeechCompileTarget): s
     if (seg.kind === 'text') {
       out.push(seg.text)
     } else if (seg.kind === 'pause') {
-      out.push(pauseToEllipsis(seg.ms))
+      if (out.length > 0 && !/[，,。.！!？?；;…\s]$/.test(out[out.length - 1])) {
+        out.push(pauseToPunctuation(seg.ms))
+      }
     } else if (seg.kind === 'cot') {
       if (target === 'volcano-cot') {
         out.push(`<cot text=${seg.style}>${seg.text}</cot>`)
@@ -226,8 +230,9 @@ export function compileSpeechMarkup(raw: string, target: SpeechCompileTarget): s
  */
 export function splitSpeechByPauses(
   raw: string,
-  maxChunks = 6,
-  minSplitMs = 500
+  maxChunks = 5,
+  minSplitMs = 700,
+  minChunkChars = 14
 ): { text: string; pauseAfterMs: number }[] {
   const segments = parseSpeechMarkup(raw)
   const rawChunks: { text: string; pauseAfterMs: number }[] = []
@@ -240,7 +245,7 @@ export function splitSpeechByPauses(
   for (const seg of segments) {
     if (seg.kind === 'pause') {
       if (seg.ms < minSplitMs) {
-        // 短换气不物理切分：留在同一次合成里由标点/自然韵律处理，避免前后句起音调断层
+        // 短换气不物理切分：留在同一次合成里由标点/自然韵律处理，避免前后句语速/音调突变
         buf += `<pause>${seg.ms}</pause>`
         continue
       }
@@ -260,19 +265,22 @@ export function splitSpeechByPauses(
   if (buf.trim()) rawChunks.push({ text: buf.trim(), pauseAfterMs: 0 })
   if (rawChunks.length <= 1) return rawChunks
 
-  // 合并极短碎片（<4 字），并将总片数控制在 maxChunks 以内
+  // 合并短碎片（< minChunkChars 字）：短句单独打 TTS 极易失去语境导致突然极慢或极快
   const merged: { text: string; pauseAfterMs: number }[] = []
   for (const chunk of rawChunks) {
     const plainLen = stripSpeechTags(chunk.text).trim().length
     if (plainLen === 0) continue
-    if (merged.length > 0 && (plainLen < 4 || merged.length >= maxChunks)) {
+    if (merged.length > 0) {
       const prev = merged[merged.length - 1]
-      const joinPause = prev.pauseAfterMs >= 200 ? `<pause>${prev.pauseAfterMs}</pause>` : ''
-      prev.text = `${prev.text}${joinPause}${chunk.text}`
-      prev.pauseAfterMs = chunk.pauseAfterMs
-    } else {
-      merged.push({ ...chunk })
+      const prevLen = stripSpeechTags(prev.text).trim().length
+      if (plainLen < minChunkChars || prevLen < minChunkChars || merged.length >= maxChunks) {
+        const joinPause = prev.pauseAfterMs >= 200 ? `<pause>${prev.pauseAfterMs}</pause>` : ''
+        prev.text = `${prev.text}${joinPause}${chunk.text}`
+        prev.pauseAfterMs = chunk.pauseAfterMs
+        continue
+      }
     }
+    merged.push({ ...chunk })
   }
   return merged
 }

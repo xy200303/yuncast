@@ -24,12 +24,23 @@ export const speechTools = [
       '注意：未开播或播报暂停时会被拒，直播前备稿请用 draft_write。返回队列条目 id。',
     parameters: Type.Object({
       text: Type.String({ description: `要说的话：一句自然短评，或一整段桥段。${MARKUP_HINT}` }),
+      textZh: Type.Optional(
+        Type.String({
+          description: '中文翻译对照：外语/跨境直播必填（方便运营在直播台实时看懂播报内容）；中文节目可省略'
+        })
+      ),
       lane: Type.Optional(
         Type.Union([Type.Literal('queue'), Type.Literal('next'), Type.Literal('interrupt'), Type.Literal('filler')], {
           description: LANE_DESC
         })
       ),
       voiceId: Type.Optional(Type.String({ description: VOICE_DESC })),
+      speaker: Type.Optional(
+        Type.String({
+          description:
+            '角色名（多人直播/双人播客时传，如「搭档」「嘉宾」）：未显式传 voiceId 时，自动使用本场为该角色配置的音色'
+        })
+      ),
       delivery: Type.Optional(
         Type.String({ description: '整段语气基调（中文一句话，如「松弛聊家常、真诚不喊麦」），模型支持语气指令时生效' })
       ),
@@ -58,7 +69,12 @@ export const speechTools = [
       if (badSpeaker) return badSpeaker
       const badDelivery = deliveryLanguageIssue(params.delivery)
       if (badDelivery) return badDelivery
-      const voiceId = resolveVoice(ctx, programId, params.voiceId)
+      const speakerName = (params.speaker ?? '').trim()
+      const mappedRoleVoice =
+        !params.voiceId && speakerName && programId
+          ? (ctx.storage.sessionConfigLatest(programId)?.speakerVoices?.[speakerName] ?? '').trim()
+          : ''
+      const voiceId = resolveVoice(ctx, programId, params.voiceId || mappedRoleVoice || undefined)
       if (!voiceId) {
         return '本场还没给主播定嗓子：先在开播配置里选主播与音色，或 speak 显式传 voiceId'
       }
@@ -72,6 +88,7 @@ export const speechTools = [
         const replyTo = comment ? { commentId: comment.id, author: comment.author } : undefined
         const item = ctx.pool.insertNext({
           text: params.text,
+          textZh: params.textZh?.trim() || undefined,
           voiceId,
           delivery: params.delivery,
           rate: params.rate,
@@ -87,6 +104,7 @@ export const speechTools = [
       }
       const item = ctx.pool.say({
         text: params.text,
+        textZh: params.textZh?.trim() || undefined,
         voiceId,
         delivery: params.delivery,
         rate: params.rate,

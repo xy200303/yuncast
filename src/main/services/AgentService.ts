@@ -18,6 +18,7 @@ import {
   type BroadcastMode,
   type ChatEntry,
   type DirectorMessage,
+  type DirectorScope,
   type DirectorTimelineEntry,
   type DirectorTimelineEvent,
   type DirectorTimelineReset,
@@ -40,7 +41,7 @@ import { buildAgentRagTools } from './tools/catalog'
 import { killRunningCommands } from './tools/shell'
 import type { ToolCtx } from './tools/types'
 import { LiveEventInbox, type LiveInboxEvent } from './LiveEventInbox'
-import { prepareLlmModel, resolveModelForDirector, streamLlmModel } from './llmModel'
+import { prepareLlmModel, resolveModelForDirector, resolveModelForLive, streamLlmModel } from './llmModel'
 import { translateError } from './errorTranslate'
 import {
   clampOversizedMessages,
@@ -78,6 +79,7 @@ export interface ProgramGate {
   allowLiveEvents: boolean
   enabledTriggerIds: string[]
   contentSource: SessionConfig['contentSource']
+  endMode: SessionConfig['endMode']
   broadcastMode: BroadcastMode | null
 }
 
@@ -87,6 +89,7 @@ function gateOf(session: SessionConfig | null | undefined): ProgramGate {
     allowLiveEvents: session?.allowLiveEvents ?? false,
     enabledTriggerIds: session?.enabledTriggerIds ?? [],
     contentSource: session?.contentSource ?? 'script',
+    endMode: session?.endMode ?? 'loop',
     broadcastMode: session ? broadcastModeOf(session) : null
   }
 }
@@ -167,6 +170,8 @@ export class AgentService {
   private generating = false
   /** 节目开播态（引擎语义，与 agent 会话解耦）：launch 置真、结束节目置假；播出通道/事件派发只看它 */
   private liveActive = false
+  /** 当前挂在内存中的会话域：writer（工作台 AI 编剧）与 live（直播台导演）彻底隔离 */
+  private activeScope: DirectorScope = 'writer'
   /** 最近一条待回应评论（insert_next 工具挂 replyTo 用） */
   private lastComment: LiveComment | null = null
   /** 本场发生过几轮对话（没对话就不写总结） */
@@ -330,10 +335,22 @@ export class AgentService {
     this.broadcast(this.status())
   }
 
+  /** 当前挂在内存中的会话域（供 ProgramPlaybackService / UI 对齐边界） */
+  currentScope(): DirectorScope {
+    return this.activeScope
+  }
+
   /** 开播态开关（ProgramPlaybackService/结束节目用）：「这场在播」归引擎管，不归 agent 会话死活 */
   setLiveActive(active: boolean): void {
+    const changed = this.liveActive !== active
     this.liveActive = active
+    this.invalidateStatusHeavy()
     this.broadcast(this.status())
+    // 切换 live/writer 会话域由 ProgramPlaybackService.launch() 显式 await switchScope('live') 完成，
+    // 不在此处做未 await 的异步切域，杜绝与 agent.start() 竞态导致开播后会话被误停。
+    if (changed && !active && this.session && !this.generating && this.assetsStale() === 'brain') {
+      void this.restart().catch(() => {})
+    }
   }
 
   /** 开播时冻结的资产指纹：会话出生时读了一次导演/音色/剧本，之后不再读（docs/07 §8.5）。
@@ -357,6 +374,7 @@ export class AgentService {
       contextTokens: this.state === 'stopped' ? undefined : this.currentContextTokens(),
       contextWindow: this.state === 'stopped' ? undefined : this.contextWindow || undefined,
       live: this.liveActive,
+      scope: this.activeScope,
       speakingPaused: this.speakingPaused,
       // 当前生效的自动响应白名单（引擎侧真值，播出中改节目配置后立刻反映在这里）
       enabledTriggerIds: heavy.enabledTriggerIds,
@@ -407,12 +425,15 @@ export class AgentService {
    */
   private brainFingerprint(): string {
     const cfg = this.storage.getConfig()
-    const connection = cfg.director.modelConnectionId
-      ? this.storage.connectionGet(cfg.director.modelConnectionId)
-      : null
+    const hasSeparateLive = Boolean(cfg.director.liveModelConnectionId && cfg.director.liveModel?.trim())
+    const useLiveSlot = this.liveActive || this.activeScope === 'live'
+    const activeConnId =
+      useLiveSlot && hasSeparateLive ? cfg.director.liveModelConnectionId : cfg.director.modelConnectionId
+    const connection = activeConnId ? this.storage.connectionGet(activeConnId) : null
     return fingerprint(
       JSON.stringify({
         director: cfg.director,
+        liveSlot: hasSeparateLive ? useLiveSlot : false,
         connection: connection
           ? [connection.providerId, connection.models, connection.params, connection.modelContextWindows]
           : null
@@ -485,8 +506,12 @@ export class AgentService {
    *  restoredMessages：恢复用的历史消息；不传 = 读当前项目的会话存档（切项目接着聊）。 */
   async start(restoredMessages?: AgentMessage[]): Promise<void> {
     if (this.session) return
-    // 大脑只看导演配置（设置 → 语言模型里那份）；没配好这里抛错，预检也会拦
-    const resolved = resolveModelForDirector(this.storage, this.storage.getConfig().director)
+    // 大脑只看导演配置（设置 → 语言模型里那份）；直播导演域若配了独立极速模型则优先使用
+    const directorCfg = this.storage.getConfig().director
+    const resolved =
+      this.liveActive || this.activeScope === 'live'
+        ? resolveModelForLive(this.storage, directorCfg)
+        : resolveModelForDirector(this.storage, directorCfg)
     this.setState('starting')
     try {
       this.session = await this.createSession(resolved, restoredMessages ?? this.restoredMessages())
@@ -514,8 +539,27 @@ export class AgentService {
     return this.storage.projectRows().find((item) => item.id === id)?.path ?? null
   }
 
+  /** 按会话域计算落库键：writer 沿用 programId，live 独立落在 `${programId}:live` */
+  private scopeKey(scope: DirectorScope = this.activeScope): string {
+    const base = this.storage.getConfig().live.activeProgramId || StorageService.DIRECTOR_SESSION_KEY
+    return scope === 'live' ? `${base}:live` : base
+  }
+
   private sessionKey(): string {
-    return this.storage.getConfig().live.activeProgramId || StorageService.DIRECTOR_SESSION_KEY
+    return this.scopeKey(this.activeScope)
+  }
+
+  /** 在工作台 AI 编剧（writer）与直播台导演（live）之间无损切换会话 */
+  async switchScope(scope: DirectorScope): Promise<void> {
+    if (this.activeScope === scope) return
+    if (this.liveActive && scope === 'writer') {
+      throw new Error('正在直播中，先结束本场再使用工作台 AI 编剧')
+    }
+    if (this.session) {
+      await this.stop({ skipSummarize: true })
+    }
+    this.activeScope = scope
+    this.invalidateStatusHeavy()
   }
 
   /** 把当前会话的消息存进 DB（key = 当前项目；stop/每轮结束时都存，崩溃也丢不了多少）。
@@ -565,6 +609,10 @@ export class AgentService {
    * 项目内容变化不会走到这里：那是工具实时读取的事，不该刷新会话。
    */
   async switchProject(): Promise<void> {
+    this.liveActive = false
+    this.speakingPaused = false
+    this.broadcastSessionId = null
+    this.activeScope = 'writer'
     await this.stop({ skipSummarize: true })
     await this.start()
   }
@@ -583,19 +631,30 @@ export class AgentService {
    * 当前节目的对话时间线，渲染层 reset 清屏。下次说话导演从零就位（system prompt 重新组装，
    * 节目/剧本按当前值）。正在直播中不许清：AI 还在台上，清了上下文就断片。
    */
-  async clearConversation(): Promise<{ ok: boolean; error?: string }> {
-    if (this.liveActive) return { ok: false, error: '正在直播中，不能清空会话——先停播再清' }
-    const programId = this.sessionKey()
-    await this.stop({ skipSummarize: true })
+  async clearConversation(scope?: DirectorScope): Promise<{ ok: boolean; error?: string }> {
+    const targetScope = scope ?? this.activeScope
+    if (this.liveActive && targetScope === 'live') {
+      return { ok: false, error: '正在直播中，不能清空直播导演会话——先停播再清' }
+    }
+    const key = this.scopeKey(targetScope)
+    if (targetScope === this.activeScope && this.session) {
+      await this.stop({ skipSummarize: true })
+    }
     try {
-      this.storage.deleteProgramSession(this.sessionKey())
-      if (programId) this.storage.timelineClear(programId)
+      this.storage.deleteProgramSession(key)
+      if (key) this.storage.timelineClear(key)
     } catch (error) {
       console.error('[YunCast] 清空会话落库失败:', error)
     }
-    this.onDirectorTimeline?.({ type: 'reset', entries: [] })
+    this.onDirectorTimeline?.({ type: 'reset', scope: targetScope, entries: [] })
     this.broadcast(this.status())
-    this.emitNote('—— 会话已清空，导演下次说话从零开始 ——')
+    if (targetScope === this.activeScope) {
+      this.emitNote(
+        targetScope === 'live'
+          ? '—— 直播导演会话已清空，下次互动从零开始 ——'
+          : '—— AI 编剧会话已清空，下次写稿从零开始 ——'
+      )
+    }
     return { ok: true }
   }
 
@@ -773,7 +832,8 @@ export class AgentService {
    * 就位（上下文齐备、播出通道关着）；已有会话直接投递。换节目不重启：
    * 新任务是同一会话里的下一条指令，资产变更由 assetsStale 提示手动重启。
    */
-  async chat(text: string, images?: ImageContent[]): Promise<void> {
+  async chat(text: string, images?: ImageContent[], scope?: DirectorScope): Promise<void> {
+    if (scope) await this.switchScope(scope)
     await this.ensureSession()
     this.directorSay(text, images)
   }
@@ -813,8 +873,10 @@ export class AgentService {
     const programId = this.storage.getConfig().live.activeProgramId
     const params = programId ? this.storedBriefParams(programId) : {}
     const note = describeDraftParams(params)
+    const dna = programId ? this.storage.sessionConfigLatest(programId)?.styleDna?.trim() : ''
+    const dnaNote = dna ? `\n参考音频说话风格 DNA（务必贴合口吻、口癖与断句节奏）：\n${dna}` : ''
     this.deliver(
-      `${this.prompts.render('user.low_water', { remaining })}\n\n（系统：本场写稿参数——${note}。续写按这份参数来）`,
+      `${this.prompts.render('user.low_water', { remaining })}\n\n（系统：本场写稿参数——${note}。续写按这份参数来${dnaNote}）`,
       'task'
     )
   }
@@ -877,7 +939,7 @@ export class AgentService {
         }
       }
     }
-    this.onDirectorTimeline?.({ turnId: event.turnId, entry: stamped })
+    this.onDirectorTimeline?.({ turnId: event.turnId, scope: this.activeScope, entry: stamped })
   }
 
   /** 选中场次即就位：不等第一句话就建会话（上下文仪表从这一刻就有读数；建会话不调 LLM，零成本） */
@@ -909,8 +971,9 @@ export class AgentService {
       throw new Error(`「${program.name}」这一场是边播边无限生成，不需要底稿；要备料可以让我把内容直接存进知识库`)
     }
     if (this.liveActive) {
-      throw new Error('正在直播：写稿先下播，或者用对话直接改底稿')
+      throw new Error('正在直播：写稿先下播，或者在直播台里直接指令导演改稿')
     }
+    await this.switchScope('writer')
     // 切到目标节目：写稿工具的默认目标就是它；事件接线跟着刷新（没开播，换了也没人在播）
     this.script.setActiveProgram(program.id)
     this.refreshProgramGate()
@@ -982,10 +1045,24 @@ export class AgentService {
       )
     }
     const session = program ? this.storage.sessionConfigLatest(program.id) : null
+    const castNames = Object.keys(session?.speakerVoices ?? {})
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const isMultiCast =
+      castNames.length > 0 || params.contentType === 'conversation' || params.contentType === 'roleplay'
+    const castBlock = isMultiCast
+      ? `\n# 本场多角色分工（写稿必须严格对齐以下角色名）\n` +
+        `- 主讲（默认声音，speaker 留空或写「主讲」）\n` +
+        (castNames.length > 0
+          ? castNames.map((name) => `- ${name}（已配置独立声音槽位，调 draft_write / draft_add 时 speaker 严格写「${name}」）`).join('\n')
+          : '- 搭档（双人/多人对谈请交替使用「主讲」与「搭档」并填好 speaker 字段）') +
+        `\n- 规则：不同角色交替接话、自然抢话/捧哏/提问，每段写清楚 speaker 字段，系统会自动按角色名匹配对应音色。`
+      : ''
     const briefContext = [
       program?.theme?.trim() ? `\n# 本场主题要求\n${program.theme.trim()}` : '',
+      castBlock,
       session?.styleDna?.trim()
-        ? `\n# 参考音频说话风格 DNA（请贴合这套口吻、口癖与断句节奏写稿）\n${session.styleDna.trim()}`
+        ? `\n# 【必须严格模仿】参考音频说话风格 DNA\n${session.styleDna.trim()}\n- 写作硬要求：每一段台本都必须贴合以上说话基调、句长与停顿节奏，并自然穿插上述口癖/衔接词（每 2~3 段自然点缀 1 处，不要生硬重复）。`
         : '',
       materialLines.length > 0 ? `\n# 已上传参考资料\n${materialLines.join('\n')}` : ''
     ]
@@ -1646,7 +1723,7 @@ ${recentActions}` : '')
         // 落库失败静默
       }
     }
-    this.onDirectorTimeline?.({ type: 'reset', entries: [card] })
+    this.onDirectorTimeline?.({ type: 'reset', scope: this.activeScope, entries: [card] })
   }
 
   /** 压缩失败：卡片标错（随后会硬截断，直播继续） */

@@ -36,7 +36,7 @@ function decodePcm(filePath: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const proc = spawn(
       getFfmpegPath(),
-      ['-v', 'error', '-i', filePath, '-ac', '1', '-ar', String(SAMPLE_RATE), '-f', 's16le', '-'],
+      ['-v', 'error', '-i', filePath, '-vn', '-ac', '1', '-ar', String(SAMPLE_RATE), '-f', 's16le', '-'],
       { stdio: ['ignore', 'pipe', 'pipe'] }
     )
     const chunks: Buffer[] = []

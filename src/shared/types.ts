@@ -391,17 +391,27 @@ export const DEFAULT_TRIGGER_CONFIG: TriggerConfig = {
   maxLlmPerMinute: 6
 }
 
-/** 导演大脑（AppConfig.director 段）：全局一份，系统唯一 agent（导演）的 LLM 接入与模型 */
+/** 导演大脑（AppConfig.director 段）：全局一份，支持创作主模型 + 可选极速直播互动模型 */
 export interface DirectorConfig {
   /** 导演名字（system prompt 里的恒定身份），默认「小云」 */
   name: string
-  /** 大脑：供应商接入 id（ModelConnection.id）；要和 model 一起选好 */
+  /** 创作/写稿主大脑：供应商接入 id（ModelConnection.id）；要和 model 一起选好 */
   modelConnectionId: string | null
-  /** 指定用接入里的哪个模型（必选）；不在该接入的模型列表里视同没选 */
+  /** 创作/写稿模型（必选）；不在该接入的模型列表里视同没选 */
   model: string
+  /** 直播互动极速模型接入（选填，留空则沿用主大脑） */
+  liveModelConnectionId?: string | null
+  /** 直播互动极速模型（选填，如 Flash / Turbo，留空沿用主大脑） */
+  liveModel?: string
 }
 
-export const DEFAULT_DIRECTOR_CONFIG: DirectorConfig = { name: '小云', modelConnectionId: null, model: '' }
+export const DEFAULT_DIRECTOR_CONFIG: DirectorConfig = {
+  name: '小云',
+  modelConnectionId: null,
+  model: '',
+  liveModelConnectionId: null,
+  liveModel: ''
+}
 
 /** 当前节目（config.live 段） */
 export interface LiveStateConfig {
@@ -589,7 +599,12 @@ export function parseAppConfig(input: unknown): AppConfig {
       typeof directorRow.modelConnectionId === 'string' && directorRow.modelConnectionId
         ? directorRow.modelConnectionId
         : null,
-    model: typeof directorRow.model === 'string' ? directorRow.model : ''
+    model: typeof directorRow.model === 'string' ? directorRow.model : '',
+    liveModelConnectionId:
+      typeof directorRow.liveModelConnectionId === 'string' && directorRow.liveModelConnectionId
+        ? directorRow.liveModelConnectionId
+        : null,
+    liveModel: typeof directorRow.liveModel === 'string' ? directorRow.liveModel : ''
   }
   const audioStyleRow =
     row.audioStyle && typeof row.audioStyle === 'object' ? (row.audioStyle as Record<string, unknown>) : {}
@@ -946,6 +961,8 @@ export interface AgentStatus {
   assetsStale?: 'none' | 'brain'
   /** 节目开播态（引擎语义）：launch 置真、结束节目置假，与 agent 会话是否活着无关 */
   live?: boolean
+  /** 当前活跃会话域：writer（工作台 AI 编剧）或 live（直播台导演），前端据此隔离 busy/上下文仪表 */
+  scope?: DirectorScope
   /** 播报暂停中（统一开播控制的「暂停」）：渲染层的「播报中/已暂停」以此为准，不做本地镜像 */
   speakingPaused?: boolean
   /** 引擎侧当前生效的自动响应白名单（节目配置真值；播出中改配置立刻生效） */
@@ -1031,9 +1048,13 @@ export type DirectorTimelineEntry =
   | { type: 'ask'; id: string; message: DirectorMessage }
   | { type: 'error'; id: string; message: string; detail?: string }
 
+/** 对话会话域：工作台 AI 编剧（writer）与直播台导演（live）物理隔离，各自维护独立上下文与时间线 */
+export type DirectorScope = 'writer' | 'live'
+
 /** 一条时间线事件：turnId = 本轮（一次派给 AI 的任务）内所有条目的分组键；渲染层按 entry.id upsert */
 export interface DirectorTimelineEvent {
   turnId: string
+  scope?: DirectorScope
   entry: DirectorTimelineEntry
 }
 
@@ -1083,6 +1104,7 @@ export type ChatEntry =
  */
 export interface DirectorTimelineReset {
   type: 'reset'
+  scope?: DirectorScope
   entries: ChatEntry[]
 }
 

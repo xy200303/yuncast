@@ -273,6 +273,8 @@ function DirectorBrainCard({ connections }: { connections: ModelConnectionSafe[]
   const [name, setName] = useState('')
   const [connectionId, setConnectionId] = useState('')
   const [model, setModel] = useState('')
+  const [liveConnectionId, setLiveConnectionId] = useState('')
+  const [liveModel, setLiveModel] = useState('')
   const [busy, setBusy] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -284,11 +286,14 @@ function DirectorBrainCard({ connections }: { connections: ModelConnectionSafe[]
       setName(director.name)
       setConnectionId(director.modelConnectionId ?? '')
       setModel(director.model)
+      setLiveConnectionId(director.liveModelConnectionId ?? '')
+      setLiveModel(director.liveModel ?? '')
       setLoaded(true)
     })
   }, [])
 
   const connection = connections.find((item) => item.id === connectionId)
+  const liveConnection = connections.find((item) => item.id === liveConnectionId)
   const configured = Boolean(connection?.ready && model && connection.models.includes(model))
 
   const save = async () => {
@@ -298,7 +303,9 @@ function DirectorBrainCard({ connections }: { connections: ModelConnectionSafe[]
       const result = await window.api.director.save({
         name: name.trim() || '小云',
         modelConnectionId: connectionId || null,
-        model: connectionId ? model : ''
+        model: connectionId ? model : '',
+        liveModelConnectionId: liveConnectionId || null,
+        liveModel: liveConnectionId ? liveModel : ''
       })
       if (!result.ok) {
         toast.error('保存失败', { description: result.error })
@@ -366,7 +373,7 @@ function DirectorBrainCard({ connections }: { connections: ModelConnectionSafe[]
           <Input className="h-9 text-sm" value={name} onChange={(e) => setName(e.target.value)} placeholder="小云" />
         </div>
         <div>
-          <Label className="mb-1.5 text-xs text-muted-foreground">使用接入</Label>
+          <Label className="mb-1.5 text-xs text-muted-foreground">主大脑接入（写稿 / 润色）</Label>
           <Select
             value={connectionId || 'none'}
             onValueChange={(v) => {
@@ -392,7 +399,7 @@ function DirectorBrainCard({ connections }: { connections: ModelConnectionSafe[]
           </Select>
         </div>
         <div>
-          <Label className="mb-1.5 text-xs text-muted-foreground">使用模型</Label>
+          <Label className="mb-1.5 text-xs text-muted-foreground">主大脑模型</Label>
           <Select
             value={model || 'none'}
             onValueChange={(v) => {
@@ -407,6 +414,66 @@ function DirectorBrainCard({ connections }: { connections: ModelConnectionSafe[]
             <SelectContent position="popper" sideOffset={6}>
               <SelectItem value="none">（未选）</SelectItem>
               {(connection?.models ?? []).map((m) => (
+                <SelectItem key={m} value={m}>
+                  {m}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+
+      {/* 可选双模型分工：开播互动走低延迟极速模型，留空则沿用主大脑 */}
+      <div className="mt-3 grid grid-cols-1 gap-3 border-t border-border/50 pt-3 sm:grid-cols-3">
+        <div className="flex flex-col justify-center">
+          <div className="flex items-center gap-1 text-xs font-medium text-foreground">
+            <span>直播互动极速模型</span>
+            <Badge variant="outline" className="h-4 px-1 text-[10px] font-normal text-muted-foreground">
+              选填
+            </Badge>
+          </div>
+          <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+            开播回复弹幕与临场接话时自动切换；留空沿用主大脑
+          </p>
+        </div>
+        <div>
+          <Label className="mb-1.5 text-xs text-muted-foreground">互动接入</Label>
+          <Select
+            value={liveConnectionId || 'same'}
+            onValueChange={(v) => {
+              const nextId = v === 'same' ? '' : v
+              setLiveConnectionId(nextId)
+              const nextConn = connections.find((c) => c.id === nextId)
+              setLiveModel(nextConn?.models[0] ?? '')
+            }}
+          >
+            <SelectTrigger className="h-9 w-full text-sm">
+              <SelectValue placeholder="沿用主大脑" />
+            </SelectTrigger>
+            <SelectContent position="popper" sideOffset={6}>
+              <SelectItem value="same">沿用主大脑</SelectItem>
+              {connections.map((item) => (
+                <SelectItem key={item.id} value={item.id}>
+                  {item.name}
+                  {item.ready ? '' : '（未配齐）'}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
+          <Label className="mb-1.5 text-xs text-muted-foreground">互动模型</Label>
+          <Select
+            value={liveModel || 'same'}
+            onValueChange={(v) => setLiveModel(v === 'same' ? '' : v)}
+            disabled={!liveConnection}
+          >
+            <SelectTrigger className="h-9 w-full text-sm">
+              <SelectValue placeholder={liveConnection ? '选一个极速模型' : '沿用主大脑'} />
+            </SelectTrigger>
+            <SelectContent position="popper" sideOffset={6}>
+              <SelectItem value="same">沿用主大脑</SelectItem>
+              {(liveConnection?.models ?? []).map((m) => (
                 <SelectItem key={m} value={m}>
                   {m}
                 </SelectItem>

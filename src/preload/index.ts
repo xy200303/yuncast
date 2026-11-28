@@ -17,6 +17,7 @@ import type {
   ChatEntry,
   UsageDashboard,
   DirectorConfig,
+  DirectorScope,
   DirectorTimelineEvent,
   DirectorTimelineReset,
   DraftBriefParams,
@@ -249,11 +250,16 @@ const api = {
       text: string,
       localId?: string,
       attachments?: { name: string; path: string }[],
-      params?: DraftBriefParams
-    ) => ipcRenderer.invoke(IPC.directorSend, text, localId, attachments, params) as Promise<{ ok: boolean; error?: string }>,
-    /** 拉某节目的对话时间线（切节目/刷新/重启后整段恢复） */
-    timelineList: (programId: string) =>
-      ipcRenderer.invoke(IPC.directorTimelineList, programId) as Promise<ChatEntry[]>,
+      params?: DraftBriefParams,
+      scope?: DirectorScope
+    ) =>
+      ipcRenderer.invoke(IPC.directorSend, text, localId, attachments, params, scope) as Promise<{
+        ok: boolean
+        error?: string
+      }>,
+    /** 拉某节目的对话时间线（按 scope 隔离 AI 编剧与直播导演） */
+    timelineList: (programId: string, scope?: DirectorScope) =>
+      ipcRenderer.invoke(IPC.directorTimelineList, programId, scope) as Promise<ChatEntry[]>,
     /** 订阅对话时间线（文本流式 / 工具调用 / 请示卡片 / reset 整体替换；同一 entry.id 会重复推更新，渲染层按 id upsert） */
     onTimeline: (cb: (event: DirectorTimelineEvent | DirectorTimelineReset) => void) => {
       const listener = (_e: Electron.IpcRendererEvent, event: DirectorTimelineEvent | DirectorTimelineReset) =>
@@ -498,7 +504,7 @@ const api = {
     /** 开播前预检：检查项清单（阻断/警告） */
     preflight: (id: string) => ipcRenderer.invoke(IPC.programPreflight, id) as Promise<PreflightItem[]>,
     /** 启动节目：加载配置 + 应用人设音色 + 装载话术库 + 启动主播；opts.allowPartial = 预制节目「仅播放已完成部分」 */
-    launch: (id: string, opts?: { allowPartial?: boolean }) =>
+    launch: (id: string, opts?: { allowPartial?: boolean; startDraftUnitId?: string }) =>
       ipcRenderer.invoke(IPC.programLaunch, id, opts) as Promise<LaunchResult>,
     /** 统一音频生产入口：rolling=提前合成全部（立即返回，后台跑）；prepared=生成节目音频（跑完返回汇总，进度走 onAudioEvent / draftUnit.onEvent）。
      *  voiceOverride = 声音选择弹窗里显式选的声音（本次合成冻结它，不改节目配置） */

@@ -250,7 +250,7 @@ export class AudioPipeline {
   private spawnDecoder(session: Session, filePath: string, offsetSec = 0): void {
     const args = ['-hide_banner', '-loglevel', 'error']
     if (offsetSec > 0) args.push('-ss', offsetSec.toFixed(3))
-    args.push('-i', filePath, '-f', 's16le', '-ar', '48000', '-ac', '1', '-')
+    args.push('-i', filePath, '-vn', '-f', 's16le', '-ar', '48000', '-ac', '1', '-')
     const proc = spawn(getFfmpegPath(), args, { stdio: ['ignore', 'pipe', 'pipe'] })
     session.decoder = proc
     let stderr = ''

@@ -107,14 +107,15 @@ export class SpeechPool {
   }
 
   /**
-   * 打开/切换项目时清场：上次进程被杀或崩溃时停在「在播」的条目没有任何消费者了，
-   * 留着会让卡片永远显示在播、编辑/跳过全被禁掉。退回队列外的「已跳过」，等稿子重新装载。
+   * 打开/切换项目时清场：上次进程被杀或未正常收播遗留在池里的未播/在播条目没有任何消费者了，
+   * 全部退回队列外的「已跳过」（保留已播历史记录），彻底杜绝重启或写稿时莫名播上一场残留音频。
    */
   resetStalePlaying(): number {
     let count = 0
     for (const item of this.storage.poolItemActive()) {
-      if (item.status !== 'playing') continue
-      this.storage.poolItemUpdate(item.id, { status: 'skipped', error: '上次退出时未播完，队列已重置' })
+      this.cancelSynth(item.id)
+      this.clearRetry(item.id)
+      this.storage.poolItemUpdate(item.id, { status: 'skipped', error: '上次场次已结束，旧队列已清场' })
       count++
     }
     if (count > 0) this.refresh()

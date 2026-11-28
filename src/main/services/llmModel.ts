@@ -70,6 +70,38 @@ export function resolveModelForDirector(
   }
 }
 
+/**
+ * 解析直播互动期的极速模型：
+ * 若用户在导演大脑配置了独立的「直播互动模型」且该接入与模型可用，优先使用低延迟互动模型；
+ * 未配置或不可用时无感回退到主大脑（resolveModelForDirector）。
+ */
+export function resolveModelForLive(
+  storage: StorageService,
+  director: DirectorConfig
+): ResolvedModel {
+  const liveConnId = (director.liveModelConnectionId ?? '').trim()
+  const liveModel = (director.liveModel ?? '').trim()
+  if (liveConnId && liveModel) {
+    const bound = storage.connectionGet(liveConnId)
+    if (bound && isModelConnectionReady(bound, getLlmProvider(bound.providerId)) && bound.models.includes(liveModel)) {
+      return {
+        connectionId: bound.id,
+        providerId: bound.providerId,
+        params: bound.params,
+        model: liveModel,
+        ...(bound.modelContextWindows?.[liveModel]
+          ? { contextWindow: bound.modelContextWindows[liveModel] }
+          : {}),
+        ...(bound.modelThinkingLevels?.[liveModel]
+          ? { thinkingLevel: bound.modelThinkingLevels[liveModel] }
+          : {}),
+        ...(bound.modelParams?.[liveModel] ? { advanced: bound.modelParams[liveModel] } : {})
+      }
+    }
+  }
+  return resolveModelForDirector(storage, director)
+}
+
 export interface PreparedLlm {
   /** 手工构造的模型描述（pi-ai 直接吃，不需要 models.json/目录）；协议由接入配置决定 */
   model: Model<LlmApi>

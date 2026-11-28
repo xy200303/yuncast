@@ -152,6 +152,31 @@ export function clampInstruction(raw: unknown): string {
 }
 
 /**
+ * 清洗发给单人 TTS 模型的语气指令（防双人/多人模式下语速忽快忽慢）：
+ * 1) 剥离会诱导大模型极端变速的词（如「放慢语速」「加快节奏」「一字一顿」「拖长音」）；
+ * 2) 剥离多人编排元数据（如「双人自然对谈」「主讲给干货」「搭档发问」），避免单音色模型尝试“精分演出”导致语速飘忽；
+ * 3) 若清洗后不为空且未提语速，补上轻量锚定「语速平稳自然」，把每轮说话节奏稳在同一基准线上。
+ */
+function sanitizeAcousticInstruction(raw: string): string {
+  let text = clampInstruction(raw)
+  if (!text) return ''
+  text = text
+    .replace(/(刻意|适当|明显|突然)?(放慢|放缓|减慢|加快|加速|拉快|拉慢)(一下)?(语速|节奏|说话)?/g, '')
+    .replace(/(语速|节奏)(极快|很快|很慢|极慢|偏慢|偏快|急促|飞快|缓慢|慢吞吞)/g, '')
+    .replace(/(一字一顿|拖长音|拉长尾音|极快语速|慢慢说|缓缓道来|急促地)/g, '')
+    .replace(/(双人|多人)(自然)?(对谈|聊天|对话|播客)[，,、\s]*/g, '')
+    .replace(/(主讲|搭档|嘉宾|助播)[^，,。；;]{0,16}[，,、\s]*/g, '')
+    .replace(/[，,、；;]{2,}/g, '，')
+    .replace(/^[，,、；;\s]+|[，,、；;\s]+$/g, '')
+    .trim()
+  if (!text) return '自然松弛的日常聊天口吻，语速平稳均匀'
+  if (!/语速/.test(text) && Array.from(text).length <= 90) {
+    text = `${text}，语速平稳自然`
+  }
+  return clampInstruction(text)
+}
+
+/**
  * 百炼 seed 复现（[0, 65535]）：同一文本重复合成用同一 seed，
  * 话术池轮播/缓存失效重合成时不会同一段话两种读法。按文本哈希取模，确定性。
  */
@@ -179,7 +204,7 @@ export class TtsService {
    */
   private cacheKey(text: string, route: TtsRoute): string {
     const payload = JSON.stringify({
-      v: 2,
+      v: 3,
       p: route.provider,
       c: route.connection.id,
       m: route.modelId,
@@ -589,23 +614,25 @@ export class TtsService {
       }
     }
     if (route.model.instruction) {
-      const instruction =
+      const rawInstruction =
         clampInstruction(perf?.instruction) ||
         this.programInstruction(programId) ||
         this.voiceInstruction(route)
+      const instruction = sanitizeAcousticInstruction(rawInstruction)
       if (instruction) params = { ...params, instruction }
     }
     if (perf?.rate !== undefined && Number.isFinite(perf.rate)) {
-      const rate = Math.min(1.3, Math.max(0.85, perf.rate))
+      // 严控单段语速波动在 0.94~1.10 的自然口语区间，杜绝双人/多人轮次间忽慢忽快
+      const rate = Math.min(1.1, Math.max(0.94, perf.rate))
       if (declares('rate')) params = { ...params, rate: Math.round(rate * 100) / 100 }
       else if (declares('speech_rate')) params = { ...params, speech_rate: Math.round((rate - 1) * 100) }
     }
     if (perf?.pitch !== undefined && Number.isFinite(perf.pitch)) {
-      const pitch = Math.min(1.1, Math.max(0.9, perf.pitch))
+      const pitch = Math.min(1.04, Math.max(0.96, perf.pitch))
       if (route.provider === 'bailian' && declares('pitch')) {
         params = { ...params, pitch: Math.round(pitch * 100) / 100 }
       } else if ((route.provider === 'volcano' || route.provider === 'minimax') && declares('pitch')) {
-        // 倍率 → 半音：12 * log2（0.9≈-2、1.1≈+2）
+        // 倍率 → 半音：12 * log2
         params = { ...params, pitch: Math.max(-12, Math.min(12, Math.round(12 * Math.log2(pitch)))) }
       }
     }
@@ -769,8 +796,9 @@ export class TtsService {
     }
     this.cacheMisses += 1
 
-    const chunks = format !== 'pcm' ? splitSpeechByPauses(cleaned, 6, 500) : []
-    const hasRealPauses = chunks.length > 1 && chunks.some((c, i) => i < chunks.length - 1 && c.pauseAfterMs >= 500)
+    // 仅明显停顿（>=700ms）且每片 >=14 字时才物理分片拼接，避免短句拆分导致 TTS 失去语境忽快忽慢
+    const chunks = format !== 'pcm' ? splitSpeechByPauses(cleaned, 5, 700, 14) : []
+    const hasRealPauses = chunks.length > 1 && chunks.some((c, i) => i < chunks.length - 1 && c.pauseAfterMs >= 700)
     const tempPath = this.files.tmpPath(`${itemId}.${extension}`)
     const polishedPath = this.files.tmpPath(`${itemId}-polished.${extension}`)
     let finalTemp = tempPath

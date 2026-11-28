@@ -125,8 +125,8 @@ export const draftTools = [
             '桥段类型（hook/story/scene/math/compare/punchline/interact/cta/transition/closer/general；closer=收尾段，不进自动轮播）'
         })
       ),
-      delivery: Type.Optional(Type.String({ description: '表演指示，一句话，用中文（只有正文 text 用本场语言）' })),
-      rate: Type.Optional(Type.Number({ description: '语速倍率（1.0 基准，0.85~1.3），不传用默认' })),
+      delivery: Type.Optional(Type.String({ description: '表演指示，一句简短中文情绪（如「轻松聊家常」）；禁写放慢/加快语速或拖长音' })),
+      rate: Type.Optional(Type.Number({ description: '语速倍率（默认不传最稳；如需微调仅限 0.95~1.08，禁止轮次间大幅跳变）' })),
       pitch: Type.Optional(Type.Number({ description: '音调倍率（1.0 基准，0.9~1.1 保守），不传用默认' })),
       pauseAfterMs: Type.Optional(
         Type.Number({ description: '播完这段后的停顿毫秒（0~10000，默认连续播）。播放时调度，不进合成' })
@@ -135,7 +135,7 @@ export const draftTools = [
         Type.String({ description: '这段用哪个音色：音色库里的名字（如「小满」）或音色 id；不传 = 本场默认音色' })
       ),
       speaker: Type.Optional(
-        Type.String({ description: '主播标识（任意字符串，≤20 字，如「旁白」「客服小美」）：多人直播时用来区分谁说的，不影响合成' })
+        Type.String({ description: '角色名（≤20 字，如「主讲」「搭档」「嘉宾」）：多人直播时自动按角色匹配对应音色' })
       ),
       sceneId: Type.Optional(
         Type.String({ description: '记到哪个场景（scene_list 拿 id）；不传记到当前场景，节目还没有编排则记为全场通用' })
@@ -207,8 +207,8 @@ export const draftTools = [
               description: '中文对照：外语节目必填；中文/自动节目可省略（自动沿用 text）'
             })
           ),
-          delivery: Type.Optional(Type.String({ description: '表演指示，一句话，用中文（只有正文 text 用本场语言）' })),
-          rate: Type.Optional(Type.Number({ description: '语速倍率（1.0 基准，0.85~1.3），不传用默认' })),
+          delivery: Type.Optional(Type.String({ description: '表演指示，一句简短中文情绪（如「轻松聊家常」）；禁写放慢/加快语速或拖长音' })),
+          rate: Type.Optional(Type.Number({ description: '语速倍率（默认不传最稳；如需微调仅限 0.95~1.08，禁止轮次间大幅跳变）' })),
           pitch: Type.Optional(Type.Number({ description: '音调倍率（1.0 基准，0.9~1.1 保守），不传用默认' })),
           pauseAfterMs: Type.Optional(
             Type.Number({ description: '播完这段后的停顿毫秒（0~10000，默认连续播）。播放时调度，不进合成' })
@@ -217,7 +217,7 @@ export const draftTools = [
             Type.String({ description: '这一段的音色：音色库里的名字或音色 id；不传 = 本场默认音色' })
           ),
           speaker: Type.Optional(
-            Type.String({ description: '这一段的主播标识（任意字符串，≤20 字）：多人直播时区分角色，不影响合成' })
+            Type.String({ description: '这一段的角色名（≤20 字，如「主讲」「搭档」「嘉宾」）：多人直播时自动按角色匹配对应音色' })
           ),
           sources: Type.Optional(
             Type.Array(
@@ -302,6 +302,8 @@ export const draftTools = [
     parameters: Type.Object({
       unitId: Type.String({ description: '底稿条目 id（draft_list 拿）' }),
       text: Type.String({ description: `新文本（桥段就传整段，单句就传一句）。${MARKUP_HINT}` }),
+      textZh: Type.Optional(Type.String({ description: '新中文对照（外语节目改稿时一并更新；中文节目不传）' })),
+      speaker: Type.Optional(Type.String({ description: '角色名（不改不传）' })),
       type: Type.Optional(Type.String({ description: '桥段类型（不改不传）' })),
       delivery: Type.Optional(Type.String({ description: '表演指示（不改不传）' })),
       rate: Type.Optional(Type.Number({ description: '语速倍率（不改不传）' })),
@@ -322,6 +324,8 @@ export const draftTools = [
           sceneId: existing.sceneId,
           variantIdx: existing.variantIdx,
           text: params.text,
+          textZh: params.textZh?.trim() || undefined,
+          speaker: params.speaker !== undefined ? cleanSpeaker(params.speaker) : existing.speaker,
           bitType: params.type?.trim() ?? existing.bitType,
           delivery: params.delivery?.trim() ?? existing.delivery,
           rate: params.rate ?? existing.rate,

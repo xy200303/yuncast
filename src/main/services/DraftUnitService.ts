@@ -156,6 +156,16 @@ export class DraftUnitService {
       ? (this.storage.draftUnitList(input.programId).find((u) => u.id === id) ?? null)
       : null
     const textChanged = existing !== null && existing.text !== input.text.trim()
+    // 编辑中文底稿时若未显式传 textZh，且旧 textZh 与旧原文一致，同步更新为新文本（避免旧原文残留导致界面误判成跨境双语）
+    const existingZhWasSameAsText =
+      existing !== null &&
+      Boolean(existing.textZh) &&
+      (existing.textZh === existing.text || existing.textZh === stripSpeechTags(existing.text).trim())
+    const nextTextZh = input.textZh?.trim()
+      ? stripSpeechTags(input.textZh.trim())
+      : textChanged && existingZhWasSameAsText
+        ? stripSpeechTags(input.text.trim())
+        : existing?.textZh
     const draftUnit: DraftUnit = {
       id: id ?? `ut-${randomUUID().replace(/-/g, '').slice(0, 12)}`,
       programId: input.programId,
@@ -166,7 +176,7 @@ export class DraftUnitService {
       text: input.text.trim(),
       // 中文对照：draft_add / 手动编辑也要带上；没给就沿用原来的
       // 译文是显示用文本：剥掉演法标记，别把 <cot>/<pause> 带进译文栏
-      textZh: input.textZh?.trim() ? stripSpeechTags(input.textZh.trim()) : existing?.textZh,
+      textZh: nextTextZh,
       bitType: input.bitType?.trim() ?? existing?.bitType ?? '',
       delivery: input.delivery?.trim() ?? existing?.delivery ?? '',
       speaker: input.speaker !== undefined ? input.speaker.trim().slice(0, 20) : existing?.speaker,

@@ -1,7 +1,7 @@
 import { useEffect, type ComponentType } from 'react'
 import { createPortal } from 'react-dom'
 import { toast } from 'sonner'
-import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
+import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { Toaster } from '@/components/ui/sonner'
 import { cn } from '@/lib/utils'
@@ -9,13 +9,13 @@ import { AppSidebar } from './components/Sidebar'
 import { MenuBar } from './components/MenuBar'
 import { ProjectCreateDialog } from './components/ProjectCreateDialog'
 import { ProjectSwitchDialog } from './components/ProjectSwitchDialog'
-import { StatusBar } from './components/StatusBar'
-import { LivePage } from './components/LivePage'
+import { StudioPage } from './components/studio/StudioPage'
+import { OnAirPage } from './components/onair/OnAirPage'
+import { MaterialsPage } from './components/MaterialsPage'
 import { VoicesPage } from './components/VoicesPage'
 import { SessionsPage } from './components/SessionsPage'
 import { StatsPage } from './components/StatsPage'
 import { SettingsDialog } from './components/SettingsDialog'
-import { AgentPanel } from './components/AgentPanel'
 import { ProjectWelcome } from './components/ProjectWelcome'
 import { AuditionBar } from './components/AuditionBar'
 import { useAppStore, type NavPage } from './stores/useAppStore'
@@ -28,7 +28,9 @@ import { initVirtualCursor } from './overlay/virtualCursor'
 import { streamPlayer } from './audio/streamPlayer'
 
 const PAGES: Record<NavPage, ComponentType> = {
-  live: LivePage,
+  studio: StudioPage,
+  onair: OnAirPage,
+  materials: MaterialsPage,
   voices: VoicesPage,
   sessions: SessionsPage,
   stats: StatsPage
@@ -52,8 +54,6 @@ export default function App() {
       toast.error('打开项目失败', { description: error instanceof Error ? error.message : String(error) })
     }
   }
-  const agentPanelMode = useAppStore((s) => s.agentPanelMode)
-  const agentPanelWidth = useAppStore((s) => s.agentPanelWidth)
   const loadConfig = useAppStore((s) => s.loadConfig)
   const loadModelLibrary = useAppStore((s) => s.loadModelLibrary)
   const syncSystemTheme = useAppStore((s) => s.syncSystemTheme)
@@ -66,10 +66,16 @@ export default function App() {
   const setVoices = useAppStore((s) => s.setVoices)
   const setPage = useAppStore((s) => s.setPage)
 
-  // 主进程/外部调用让界面切页（演示录屏时把直播台推到前台）
+  // 主进程/外部调用让界面切页（兼容旧名 'live' → 直播中切直播台，否则切工作台）
   useEffect(() => {
     if (!('api' in window)) return
-    return window.api.ui.onNavigate((page) => setPage(page as Parameters<typeof setPage>[0]))
+    return window.api.ui.onNavigate((target) => {
+      if (target === 'live') {
+        setPage(useAppStore.getState().agent.live ? 'onair' : 'studio')
+        return
+      }
+      setPage(target as NavPage)
+    })
   }, [setPage])
 
   useEffect(() => {
@@ -190,77 +196,74 @@ export default function App() {
 
   return (
     <TooltipProvider>
-      <SidebarProvider className="h-svh min-h-0">
-        <AppSidebar />
-        <SidebarInset
-          className="min-h-0 overflow-hidden transition-[margin] duration-200"
-          style={agentPanelMode === 'docked' ? { marginRight: agentPanelWidth } : undefined}
-        >
-          <MenuBar
-            onCreateProject={() => setCreateOpen(true)}
-            onOpenProject={() => setSwitchOpen(true)}
-            onOpenFolder={() => void openFolder()}
-            onAbout={() => useAppStore.getState().openSettings('about')}
-            onExportProject={() => {
-              void (async () => {
-                const result = await window.api.project.exportProject()
-                if (result.ok) {
-                  toast.success('已导出项目', { description: result.file })
-                  return
-                }
-                if (result.canceled) return
-                toast.error('导出失败', { description: result.error })
-              })()
-            }}
-            onImportProject={() => {
-              void (async () => {
-                const result = await window.api.project.importProject()
-                if (result.ok) {
-                  await useProjectStore.getState().open(result.item.id)
-                  toast.success('已导入项目', { description: result.item.name })
-                  return
-                }
-                if (result.canceled) return
-                toast.error('导入失败', { description: result.error })
-              })()
-            }}
-          />
-          {project ? (
-            <>
-              {/* 项目内的页面常驻不卸载，只切换显隐（不用会卸载内容的 Tabs 组件） */}
-              <div className="flex min-h-0 flex-1 flex-col">
-                {(Object.keys(PAGES) as NavPage[]).map((id) => {
-                  const Page = PAGES[id]
-                  return (
-                    <div key={id} className={cn('min-h-0 flex-1 flex-col', id === page ? 'flex' : 'hidden')}>
-                      <Page />
-                    </div>
-                  )
-                })}
-              </div>
-              {/* 全局试听条：任何页面触发的试听都收在这同一条上（aux 槽，不打断播报） */}
-              <AuditionBar />
-            </>
-          ) : (
-            <ProjectWelcome
-              onCreate={() => setCreateOpen(true)}
-              onOpenList={() => setSwitchOpen(true)}
+      <SidebarProvider defaultOpen>
+        <div className="flex h-svh min-h-0 w-full overflow-hidden bg-background">
+          {project && <AppSidebar />}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <MenuBar
+              onCreateProject={() => setCreateOpen(true)}
+              onOpenProject={() => setSwitchOpen(true)}
               onOpenFolder={() => void openFolder()}
+              onAbout={() => useAppStore.getState().openSettings('about')}
+              onExportProject={() => {
+                void (async () => {
+                  const result = await window.api.project.exportProject()
+                  if (result.ok) {
+                    toast.success('已导出项目', { description: result.file })
+                    return
+                  }
+                  if (result.canceled) return
+                  toast.error('导出失败', { description: result.error })
+                })()
+              }}
+              onImportProject={() => {
+                void (async () => {
+                  const result = await window.api.project.importProject()
+                  if (result.ok) {
+                    await useProjectStore.getState().open(result.item.id)
+                    toast.success('已导入项目', { description: result.item.name })
+                    return
+                  }
+                  if (result.canceled) return
+                  toast.error('导入失败', { description: result.error })
+                })()
+              }}
             />
-          )}
-          <StatusBar />
-        </SidebarInset>
-        {project && <AgentPanel />}
-        <SettingsDialog />
-        <ProjectCreateDialog open={createOpen} onOpenChange={setCreateOpen} />
-        <ProjectSwitchDialog
-          open={switchOpen}
-          onOpenChange={setSwitchOpen}
-          onCreate={() => setCreateOpen(true)}
-        />
-        {/* Toaster 提到 body 层：否则会被布局树的堆叠上下文困住，弹窗遮罩会盖住提示 */}
-        {createPortal(<Toaster />, document.body)}
+            {project ? (
+              <>
+                {/* 全部空间与记录页常驻不卸载，只切换显隐 */}
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                  {(Object.keys(PAGES) as NavPage[]).map((id) => {
+                    const Page = PAGES[id]
+                    return (
+                      <div key={id} className={cn('min-h-0 flex-1 flex-col', id === page ? 'flex' : 'hidden')}>
+                        <Page />
+                      </div>
+                    )
+                  })}
+                </div>
+                {/* 全局试听条：任何页面触发的试听都收在这同一条上（aux 槽，不打断播报） */}
+                <AuditionBar />
+              </>
+            ) : (
+              <ProjectWelcome
+                onCreate={() => setCreateOpen(true)}
+                onOpenList={() => setSwitchOpen(true)}
+                onOpenFolder={() => void openFolder()}
+              />
+            )}
+          </div>
+          <SettingsDialog />
+          <ProjectCreateDialog open={createOpen} onOpenChange={setCreateOpen} />
+          <ProjectSwitchDialog
+            open={switchOpen}
+            onOpenChange={setSwitchOpen}
+            onCreate={() => setCreateOpen(true)}
+          />
+        </div>
       </SidebarProvider>
+      {/* Toaster 提到 body 层：否则会被布局树的堆叠上下文困住，弹窗遮罩会盖住提示 */}
+      {createPortal(<Toaster />, document.body)}
     </TooltipProvider>
   )
 }

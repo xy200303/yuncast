@@ -86,6 +86,7 @@ import {
   type AudioProgressPayload,
   type ConnectorStatus,
   type DirectorConfig,
+  type DirectorScope,
   type DirectorTimelineEvent,
   type DirectorTimelineReset,
   type DraftBriefParams,
@@ -357,7 +358,10 @@ function applyPlaybackPause(paused: boolean): void {
     autoPausedForDry = false // 恢复播报（不管谁点的）都清掉「因无内容自动暂停」标记
   }
   agent?.setSpeakingPaused(paused)
-  playback?.setRunning(!paused)
+  // 硬隔离门禁：非直播态绝不唤醒播放循环，避免写稿/配音期间误播旧队列
+  if (paused || agent?.status().live === true) {
+    playback?.setRunning(!paused)
+  }
 }
 
 /**
@@ -426,21 +430,23 @@ function broadcastPool(snapshot: PoolSnapshot): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) win.webContents.send(IPC.poolSnapshotEvent, snapshot)
   }
+  // 非直播态不驱动播放循环，也不触发/污染池水位边沿状态（避免清池或开播装池中途误报）
+  if (agent?.status().live !== true) {
+    poolWasEmpty = true
+    poolWasLow = false
+    return
+  }
   // 池里可能刚来了新话术：叫醒主进程的播放循环，不用等满一个睡眠周期
   playback?.kick()
   const remaining = snapshot.items.length
   const empty = remaining === 0
   if (empty) ensurePauseWhenDry()
   if (empty && !poolWasEmpty) {
-    // 池空分流（docs/12 第 13 节）：先看是不是"合成失败把池掏空了"。
-    // 有失败 → 不叫导演补货（再写一版同样会失败），把处理权交回人；
-    // 预算用完 → 也不叫，避免无限重生。
+    // 池空分流（docs/12 第 13 节）：合成失败把池掏空时不派 pool.empty，把处理权交回人；
+    // 循环返场（loop）与两阶段收播（stop）不受自动补货预算限制，autoFillBudget 只管 AI 补货分支（case 'grow'）。
     if (snapshot.failed.length > 0) {
       console.warn(`[YunCast] 池空了但有 ${snapshot.failed.length} 条合成失败：不触发补货，等人工重试/换音色`)
-    } else if (autoFillBudget.used >= AUTO_FILL_LIMIT) {
-      console.warn(`[YunCast] 本场自动补货已用满 ${AUTO_FILL_LIMIT} 次：不再叫导演写稿`)
     } else {
-      autoFillBudget.used += 1
       bus?.emit('pool.empty', {}, 'pool')
     }
   }
@@ -604,21 +610,39 @@ function resetStopWrap(): void {
 async function launchAndAnnounce(
   player: ProgramPlaybackService,
   programId: string,
-  opts: { allowPartial?: boolean; source: 'human' | 'agent' }
+  opts: { allowPartial?: boolean; startDraftUnitId?: string; source: 'human' | 'agent' }
 ): Promise<LaunchResult> {
   const wasLive = agent?.status().live === true
   const result = await player.launch(programId, { allowPartial: opts.allowPartial === true })
   if (!result.ok) return result
-  // 新一场重新给满补货预算
+  // 指定从某一段起播：在启动播放循环之前把该段及后续段落旋到队首，首帧零毛刺直达所选句
+  if (opts.startDraftUnitId && pool) {
+    const upcoming = pool.snapshot().items.filter((i) => i.status !== 'playing')
+    const idx = upcoming.findIndex((i) => i.originDraftUnitId === opts.startDraftUnitId)
+    if (idx > 0) {
+      const rotated = [...upcoming.slice(idx), ...upcoming.slice(0, idx)].map((i) => i.id)
+      pool.reorder(rotated)
+    }
+  }
+  // 复位每场运行态标记（含无模型降级时上场遗留的暂停态），同步水位边沿检测器
+  autoPausedForDry = false
   autoFillBudget = { used: 0 }
+  agent?.setSpeakingPaused(false)
+  const initialCount = pool?.snapshot().items.length ?? 0
+  poolWasEmpty = initialCount === 0
+  poolWasLow = initialCount > 0 && initialCount <= POOL_LIMITS.lowWater
+  // 只有正式开播才启动主播放循环（未开播态恒关闭，彻底杜绝写稿误播）
+  playback?.start()
   if (!wasLive) bus?.emit('stream.started', {}, opts.source)
   resetStopWrap()
   if ((result.loaded ?? 0) === 0) {
     bus?.emit('pool.low', { remaining: 0 }, 'system')
     // 一条都没装进来，且没有在合成/没存货：直接停到「暂停」态等内容，别让界面显示在播却没声音。
-    // 无限生成（实时档）本来就是空池起播——现场生成内容，不能因此把导演按成暂停（按了就说不出来）
+    // 无限生成（实时档）或「边播边续写（forever）」本来就是空池起播——现场生成内容，不能因此把导演按成暂停
+    const session = storageRef?.sessionConfigLatest(programId)
     const incoming =
       player.sessionContentSource(programId) === 'infinite' ||
+      session?.endMode === 'forever' ||
       player.hasIncomingDraftUnits(programId) ||
       player.hasFreshDraftUnits(programId) ||
       player.hasIncomingRendered(programId)
@@ -638,6 +662,10 @@ type EndProgramReason = 'manual' | 'auto_stop' | 'emergency'
 async function endProgram(reason: EndProgramReason): Promise<void> {
   const wasLive = agent?.status().live ?? false
   resetStopWrap()
+  autoPausedForDry = false
+  poolWasEmpty = true
+  poolWasLow = false
+  autoFillBudget = { used: 0 }
   playback?.setRunning(false)
   if (reason === 'emergency') {
     pipeline?.stopAll()
@@ -770,7 +798,23 @@ function registerIpc(
         return { ok: false, error: `模型 ${model} 不在接入「${connection.name}」的模型列表里` }
       }
     }
-    const director: DirectorConfig = { name, modelConnectionId, model: modelConnectionId ? model : '' }
+    const liveModelConnectionId = String(input?.liveModelConnectionId ?? '').trim() || null
+    const liveModel = String(input?.liveModel ?? '').trim()
+    if (liveModelConnectionId) {
+      const liveConn = storage.connectionGet(liveModelConnectionId)
+      if (!liveConn) return { ok: false, error: '直播互动接入不存在（可能刚被删掉）' }
+      if (!liveModel) return { ok: false, error: '选了直播互动接入还要选一个模型' }
+      if (!liveConn.models.includes(liveModel)) {
+        return { ok: false, error: `模型 ${liveModel} 不在接入「${liveConn.name}」的模型列表里` }
+      }
+    }
+    const director: DirectorConfig = {
+      name,
+      modelConnectionId,
+      model: modelConnectionId ? model : '',
+      liveModelConnectionId,
+      liveModel: liveModelConnectionId ? liveModel : ''
+    }
     storage.setConfig({ director })
     return { ok: true, director }
   })
@@ -802,11 +846,14 @@ function registerIpc(
   ipcMain.handle(IPC.poolRevise, (_e, id: string, text: string, voiceId?: string) =>
     guard(() => pool.revise(id, text, voiceId ? { voiceId: resolveVoiceRef(storage, voiceId) } : undefined))
   )
-  // 提到队首：只动未播条目的顺序（正在播的不受影响）
+  // 跳播到指定条目：把该条及之后的未播队列整体旋到最前（音乐播放器式顺序续播，不跳回旧位置；不动正在播的条目）
   ipcMain.handle(IPC.poolPromote, (_e, id: string) =>
     guard(() => {
-      const ids = pool.snapshot().items.map((item) => item.id).filter((itemId) => itemId !== id)
-      pool.reorder([id, ...ids])
+      const upcoming = pool.snapshot().items.filter((item) => item.status !== 'playing')
+      const idx = upcoming.findIndex((item) => item.id === id)
+      if (idx < 0) return
+      const rotated = [...upcoming.slice(idx), ...upcoming.slice(0, idx)].map((item) => item.id)
+      pool.reorder(rotated)
     })
   )
   ipcMain.handle(IPC.poolPlayOnly, (_e, id: string) => guard(() => pool.playOnly(id)))
@@ -1066,12 +1113,14 @@ function registerIpc(
       text: string,
       localId?: string,
       attachments?: { name: string; path: string }[],
-      params?: DraftBriefParams
+      params?: DraftBriefParams,
+      scope?: DirectorScope
     ) => {
+      const targetScope: DirectorScope = scope === 'live' ? 'live' : scope === 'writer' ? 'writer' : agent.status().live ? 'live' : 'writer'
       let content = String(text ?? '').slice(0, 500)
-      // 斜杠命令：/clear 清空当前节目的会话（上下文 + 对话时间线），不进会话也不落库
+      // 斜杠命令：/clear 仅清空当前会话域（AI 编剧或直播导演），互不影响
       if (!attachments?.length && content.trim().toLowerCase() === '/clear') {
-        return agent.clearConversation()
+        return agent.clearConversation(targetScope)
       }
       let images: { type: 'image'; data: string; mimeType: string }[] | undefined
       const files = Array.isArray(attachments) ? attachments : []
@@ -1105,17 +1154,24 @@ function registerIpc(
         lines.push(`[附件] ${name}：${path}`)
       }
       if (lines.length > 0) content = `${content}\n${lines.join('\n')}`.trim()
-      const programId = storage.getConfig().live.activeProgramId || StorageService.DIRECTOR_SESSION_KEY
-      // 每轮都带当前写稿参数：system prompt 只放宏观，语言/风格这些以本轮参数为准。
+      const baseKey = storage.getConfig().live.activeProgramId || StorageService.DIRECTOR_SESSION_KEY
+      const timelineKey = targetScope === 'live' ? `${baseKey}:live` : baseKey
+      // 每轮都带当前写稿参数与说话风格 DNA：system prompt 只在会话出生时组装，
+      // 用户后续复刻提取的 styleDna / 语言 / 风格切换必须随本轮消息注入才不会失效。
       // 只进发给模型的那份，时间线存的还是用户原话（气泡里不该出现系统注记）
-      const toAgent = params
-        ? `${content}\n\n（系统：本场写稿参数——${describeDraftParams(params)}。写稿/改稿一律以此为准；拿不准先问导演）`
-        : content
+      const activeDna =
+        baseKey && baseKey !== StorageService.DIRECTOR_SESSION_KEY
+          ? (storage.sessionConfigLatest(baseKey)?.styleDna ?? '').trim()
+          : ''
+      const sysNotes: string[] = []
+      if (params) sysNotes.push(`本场写稿参数——${describeDraftParams(params)}。写稿/改稿一律以此为准；拿不准先问导演`)
+      if (activeDna) sysNotes.push(`本场参考音频说话风格 DNA（写稿/改稿/互动务必贴合其口吻、口癖与断句节奏）：\n${activeDna}`)
+      const toAgent = sysNotes.length > 0 ? `${content}\n\n（系统：${sysNotes.join('\n')}）` : content
       if (content) {
         const id = String(localId ?? '').trim() || `dm-${Date.now()}`
         try {
           storage.timelineAppend(
-            programId,
+            timelineKey,
             id,
             '',
             Date.now(),
@@ -1126,19 +1182,20 @@ function registerIpc(
         }
       }
       try {
-        await agent.chat(toAgent, images)
+        await agent.chat(toAgent, images, targetScope)
         return { ok: true }
       } catch (error) {
         return { ok: false, error: friendlyError(error) }
       }
     }
   )
-  /** 某项目的导演对话时间线（key = 项目 id；不传就看当前项目） */
-  ipcMain.handle(IPC.directorTimelineList, (_e, projectId?: string) => {
-    const key =
+  /** 某项目的对话时间线（按 scope 隔离：writer = projectId，live = `${projectId}:live`） */
+  ipcMain.handle(IPC.directorTimelineList, (_e, projectId?: string, scope?: DirectorScope) => {
+    const base =
       String(projectId ?? '').trim() ||
       storage.getConfig().live.activeProgramId ||
       StorageService.DIRECTOR_SESSION_KEY
+    const key = scope === 'live' ? `${base}:live` : base
     return storage.timelineList(key).map((row) => JSON.parse(row.payload) as unknown)
   })
 
@@ -1339,12 +1396,22 @@ function registerIpc(
   ipcMain.handle(IPC.projectCreate, (_e, input: { name: string; dir?: string }) =>
     guard(() => projects.create({ name: String(input?.name ?? ''), dir: input?.dir ? String(input.dir) : undefined }))
   )
-  ipcMain.handle(IPC.projectOpen, (_e, id: string) => guard(() => projects.open(String(id ?? ''))))
-  ipcMain.handle(IPC.projectOpenAt, (_e, dir: string) => guard(() => projects.openAt(String(dir ?? ''))))
-  ipcMain.handle(IPC.projectClose, () => {
+  ipcMain.handle(IPC.projectOpen, (_e, id: string) => {
+    if (agent?.status().live) return { ok: false, error: '直播中不能切换项目：先结束本场' }
+    return guard(() => projects.open(String(id ?? '')))
+  })
+  ipcMain.handle(IPC.projectOpenAt, (_e, dir: string) => {
+    if (agent?.status().live) return { ok: false, error: '直播中不能切换项目：先结束本场' }
+    return guard(() => projects.openAt(String(dir ?? '')))
+  })
+  ipcMain.handle(IPC.projectClose, async () => {
+    if (agent?.status().live) await endProgram('manual')
     projects.close()
   })
   ipcMain.handle(IPC.projectRemove, (_e, id: string, deleteFiles?: boolean) => {
+    if (agent?.status().live && projects.currentProject()?.id === String(id ?? '')) {
+      return { ok: false, error: '直播中不能移除当前项目：先结束本场' }
+    }
     projects.remove(String(id ?? ''), { deleteFiles: deleteFiles === true })
     return { ok: true }
   })
@@ -1403,11 +1470,14 @@ function registerIpc(
   })
   // 开播预检与启动（docs/07 §8.5）：直播台唯一开播入口
   ipcMain.handle(IPC.programPreflight, (_e, id: string) => programPlayback.preflight(String(id ?? '')))
-  ipcMain.handle(IPC.programLaunch, async (_e, id: string, opts?: { allowPartial?: boolean }) =>
-    launchAndAnnounce(programPlayback, String(id ?? ''), {
-      allowPartial: opts?.allowPartial === true,
-      source: 'human'
-    })
+  ipcMain.handle(
+    IPC.programLaunch,
+    async (_e, id: string, opts?: { allowPartial?: boolean; startDraftUnitId?: string }) =>
+      launchAndAnnounce(programPlayback, String(id ?? ''), {
+        allowPartial: opts?.allowPartial === true,
+        startDraftUnitId: opts?.startDraftUnitId ? String(opts.startDraftUnitId) : undefined,
+        source: 'human'
+      })
   )
   /** 切场景（直播台按钮）：跳场景 + 装载新场景话术库 */
   // 统一音频生产入口（docs/10 §7.5）：rolling=后台提前合成全部；prepared=同步跑完返回汇总。
@@ -1669,9 +1739,17 @@ if (!single) {
     // 切项目 = 换上下文：导演会话按新项目重建（模型/提示词都跟着新项目走）；
     // 目录被拷到别处时先把失效路径按哈希重绑回来，再清临时区、扫孤儿文件
     projects.onSwitched = (id) => {
-      if (!id) return
-      // 上次进程被杀/崩溃时停在「在播」的条目没有消费者了，切项目时退回队列外，
-      // 否则卡片会一直显示在播、改稿/跳过全被禁掉
+      // 切项目/关闭项目时强制停播并复位运行态标记，杜绝残留状态带入下一个项目
+      resetStopWrap()
+      autoPausedForDry = false
+      poolWasEmpty = true
+      poolWasLow = false
+      autoFillBudget = { used: 0 }
+      playback?.stop()
+      if (!id) {
+        void agent?.stop({ skipSummarize: true }).catch(() => undefined)
+        return
+      }
       pool?.resetStalePlaying()
       files.rebind()
       files.cleanTemp()
@@ -1738,9 +1816,9 @@ if (!single) {
       sendEnd: broadcastAudioEnd,
       sendProgress: broadcastProgress
     })
-    // 播放循环搬到了主进程：渲染层不再参与播放调度。段间不留白，停顿由导演用 <pause> 标记写在内容里
+    // 播放循环搬到了主进程：默认处于停止态，只有正式进入「直播台」开播（launchAndAnnounce）才启动，
+    // 收播即停（endProgram），彻底物理隔离「工作台写稿」与「直播台播出」
     playback = new PlaybackLoop(pool, () => ttsStream, pipeline)
-    playback.start()
     // 录屏录音：直接接本机监听那一路 PCM（与用户听到的同源），不用系统回环、不受输出设备影响
     pipeline.onMonitorFrame = (pcm) => screenRecorder?.pushAudio(pcm)
 
@@ -1943,7 +2021,13 @@ if (!single) {
             autoPauseWhenDry()
             return
           }
+          if (autoFillBudget.used >= AUTO_FILL_LIMIT) {
+            console.warn(`[YunCast] 本场自动补货已用满 ${AUTO_FILL_LIMIT} 次：不再叫导演写稿，停在暂停态`)
+            autoPauseWhenDry()
+            return
+          }
           if (Date.now() - lastLowWaterAt >= 60_000) {
+            autoFillBudget.used += 1
             lastLowWaterAt = Date.now()
             agent?.notifyLowWater(0)
           }
@@ -1973,8 +2057,11 @@ if (!single) {
     agent.onEmergencyStop = async () => {
       await endProgram('emergency')
     }
-    // 播报控制（pause/resume/skip）：导演工具改播放状态，转给渲染进程的播放循环
+    // 播报控制（pause/resume/skip）：播放循环在主进程，直接执行对应播控并同步通知窗口
     agent.onPlaybackControl = (action) => {
+      if (action === 'pause') applyPlaybackPause(true)
+      else if (action === 'resume') applyPlaybackPause(false)
+      else if (action === 'skip') pipeline?.stopAll()
       for (const win of BrowserWindow.getAllWindows()) {
         if (!win.isDestroyed()) win.webContents.send(IPC.playbackControlEvent, action)
       }

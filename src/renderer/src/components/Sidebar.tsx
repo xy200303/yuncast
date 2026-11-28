@@ -2,6 +2,8 @@ import type { CSSProperties } from 'react'
 import {
   AudioLines,
   BarChart3,
+  BookOpen,
+  FileEdit,
   History,
   PanelLeft,
   Radio,
@@ -20,17 +22,18 @@ const drag = { WebkitAppRegion: 'drag' } as CSSProperties
 const noDrag = { WebkitAppRegion: 'no-drag' } as CSSProperties
 
 /**
- * 项目工作区的导航：
- *   项目  —— 直播台（内容 + 播出）
- *   全局  —— 音色库（跨项目复用的 TTS 资源）
- *   数据  —— 场次记录、统计
- * 项目入口只在顶部菜单「项目」与工作台顶栏切换器里：新建 / 打开 / 切换。
+ * 项目工作区侧边栏导航：
+ *   项目  —— 工作台（写稿与配音）、直播台（开播与互动）、资料库（参考文档与事实卡）
+ *   全局  —— 声音库（主播声音与系统音色）
+ *   数据  —— 场次记录、数据与用量
  */
 export const NAV_ITEMS: { id: NavPage; label: string; icon: LucideIcon; section: string }[] = [
-  { id: 'live', label: '直播台', icon: Radio, section: '项目' },
-  { id: 'voices', label: '音色库', icon: AudioLines, section: '全局' },
+  { id: 'studio', label: '工作台', icon: FileEdit, section: '项目' },
+  { id: 'onair', label: '直播台', icon: Radio, section: '项目' },
+  { id: 'materials', label: '资料库', icon: BookOpen, section: '项目' },
+  { id: 'voices', label: '声音库', icon: AudioLines, section: '全局' },
   { id: 'sessions', label: '场次记录', icon: History, section: '数据' },
-  { id: 'stats', label: '统计', icon: BarChart3, section: '数据' }
+  { id: 'stats', label: '数据与用量', icon: BarChart3, section: '数据' }
 ]
 
 /**
@@ -43,6 +46,7 @@ export function AppSidebar() {
   const collapsed = state === 'collapsed'
   const page = useAppStore((s) => s.page)
   const setPage = useAppStore((s) => s.setPage)
+  const live = useAppStore((s) => s.agent.live === true)
   const connections = useAppStore((s) => s.connections)
   const director = useAppStore((s) => s.config.director)
   const ttsConnections = useAppStore((s) => s.ttsConnections)
@@ -94,6 +98,7 @@ export function AppSidebar() {
               variant={active ? 'secondary' : 'ghost'}
               size={collapsed ? 'icon' : 'default'}
               className={cn(
+                'relative',
                 !collapsed && 'h-9 w-full justify-start gap-2.5 px-2.5 text-[13px]',
                 collapsed && 'h-9 w-9',
                 active && 'font-medium text-primary'
@@ -101,7 +106,16 @@ export function AppSidebar() {
               onClick={() => setPage(item.id)}
             >
               <Icon className={collapsed ? 'size-[18px]' : 'size-4'} />
-              {!collapsed && <span className="truncate">{item.label}</span>}
+              {!collapsed && <span className="flex-1 truncate text-left">{item.label}</span>}
+              {item.id === 'onair' && live && (
+                <span
+                  className={cn(
+                    'size-2 animate-pulse rounded-full bg-emerald-500',
+                    collapsed && 'absolute top-1.5 right-1.5'
+                  )}
+                  title="正在播出中"
+                />
+              )}
             </Button>
           )
           if (!collapsed) {

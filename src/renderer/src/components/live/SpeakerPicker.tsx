@@ -65,6 +65,7 @@ export function SpeakerPicker({
       {advanced && (
         <div className="space-y-2 rounded-lg border bg-muted/20 p-3">
           <UnifiedVoicePicker
+            stacked
             voiceId={value}
             onPick={(next) => {
               // 切换服务商/模型/点击手动输入时 onPick('') 仅更新值，保持选择器展开不闪退

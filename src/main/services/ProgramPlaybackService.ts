@@ -121,7 +121,10 @@ export class ProgramPlaybackService {
           })
         }
       }
-      this.pool.rebindFailedVoice(input.programId, voiceId)
+      // 仅在直播态才重绑话术池里的失败条目；非直播态写稿/保存配置绝不触碰或唤醒播放队列
+      if (this.agent.status().live === true) {
+        this.pool.rebindFailedVoice(input.programId, voiceId)
+      }
     }
     return { ok: true, config }
   }
@@ -280,18 +283,29 @@ export class ProgramPlaybackService {
       })
     }
 
-    // ⑤ 底稿管线状态：没写（阻断，去生成）→ 写了没合成（警告，去预合成）→ 有就绪（通过）。
-    // 0 就绪不是阻断：开场触发器会让导演现场 say、实时合成照样出声，只是不够平滑
+    // ⑤ 底稿管线状态：没写（阻断，去生成；但「边播边续写」且已配导演大脑时降级为警告，允许直接现场开聊）
+    // → 写了没合成（警告，去预合成）→ 有就绪（通过）。
+    // 0 就绪不是阻断：开场低水位会让导演现场 say / 续写、实时合成照样出声，只是不够平滑
     const covered = (ready.length * AVG_BIT_SECONDS) / 60
+    const hasDirectorBrain = !items.some((item) => item.code === 'director-brain')
     if (library.length === 0) {
-      items.push({
-        code: 'draft-empty',
-        level: 'block',
-        label: '还没有底稿',
-        detail: script
-          ? '点下方「去生成底稿」，让导演按场景写稿'
-          : '先给项目配一份场景编排，导演才能按场景出整版底稿'
-      })
+      if (sessionConfig.endMode === 'forever' && hasDirectorBrain) {
+        items.push({
+          code: 'draft-empty',
+          level: 'warn',
+          label: '当前没有底稿：将按「边播边续写」由导演现场开聊',
+          detail: '开播后导演会自动接管续写并播报；也可以先回工作台写好首稿再播'
+        })
+      } else {
+        items.push({
+          code: 'draft-empty',
+          level: 'block',
+          label: '还没有底稿',
+          detail: script
+            ? '点下方「去生成底稿」，让导演按场景写稿'
+            : '先给项目配一份场景编排，导演才能按场景出整版底稿'
+        })
+      }
     } else if (ready.length === 0) {
       items.push({
         code: 'presynth',
@@ -474,19 +488,18 @@ export class ProgramPlaybackService {
       // 预制节目不在开播时自动合成（生产走「生成节目音频」入口），即兴节目没有底稿可蒸
       policy.kickSynthesis(program)
       // 引擎先行：这场算开播了（播放循环只认话术池，不依赖 agent 会话）
-      // 开播前先把改过的资产应用上：文本层热替换（不断片），脑层变了才重开会话（此刻还没置开播态，
-      // 重开不会触发下播复盘），导演带着本场音色与节目上下文上场；否则它会按上一套写词
-      if (this.agent.status().state !== 'stopped' && this.agent.status().assetsStale !== 'none') {
-        await this.agent.applyAssets().catch(() => undefined)
+      // 先显式切到独立的 live 导演会话域（同步 await，彻底杜绝与下面 agent.start() 的竞态）
+      if (this.agent.currentScope() !== 'live') {
+        await this.agent.switchScope('live').catch(() => undefined)
       }
       this.agent.setLiveActive(true)
       // 导演会话尽力就位：起不来不拖垮播报，带警告回去让用户知道
       let warning: string | undefined
       try {
-        // 全局单会话：开播不动会话——会话在跑就只刷新事件接线（新节目的 wiring 冻结进来）；
-        // 没在跑就带着存档消息就位（开播不再是换会话的理由）
         if (this.agent.status().state === 'stopped') {
           await this.agent.start()
+        } else if (this.agent.status().assetsStale !== 'none') {
+          await this.agent.applyAssets()
         } else {
           this.agent.refreshProgramGate()
         }
@@ -533,8 +546,14 @@ export class ProgramPlaybackService {
         // 卡片 = 合成单位：章级单元就把整章正文装进 text（以前只装 unit.title，
         // 结果直播台里一个"原文朗读"标题占一张卡、正文空白）。标题只在找不到正文时兜底。
         const unitText = unit.draftUnits.map((u) => u.text).join('\n').trim() || unit.title
+        const unitTextZh = unit.draftUnits
+          .map((u) => (u.textZh ?? '').trim())
+          .filter(Boolean)
+          .join('\n')
+          .trim()
         this.pool.say({
           text: unitText,
+          textZh: unitTextZh && unitTextZh !== unitText ? unitTextZh : undefined,
           allowLongText: true,
           lane: 'normal',
           sourceKind: 'scene',
@@ -613,6 +632,7 @@ export class ProgramPlaybackService {
       try {
         this.pool.say({
           text: u.text,
+          textZh: u.textZh?.trim() && u.textZh.trim() !== u.text.trim() ? u.textZh.trim() : undefined,
           voiceId: voice || undefined,
           delivery: u.delivery || undefined,
           rate: u.rate,
@@ -675,8 +695,15 @@ export class ProgramPlaybackService {
     try {
       if (!this.pool.jumpTo(dedupeKey)) {
         // 这一章已播完被清出池：按装播同口径重新入池（dedupeKey 不命中未播条目就是新条目）
+        const unitText = unit.draftUnits.map((u) => u.text).join('\n').trim() || unit.title
+        const unitTextZh = unit.draftUnits
+          .map((u) => (u.textZh ?? '').trim())
+          .filter(Boolean)
+          .join('\n')
+          .trim()
         this.pool.say({
-          text: unit.title,
+          text: unitText,
+          textZh: unitTextZh && unitTextZh !== unitText ? unitTextZh : undefined,
           lane: 'normal',
           sourceKind: 'scene',
           sourceAgentId: LIBRARY_SOURCE_ID,

@@ -319,10 +319,22 @@ export function VoicesPage() {
       <AssetStaleBanner />
       <header className="flex h-11 shrink-0 items-center gap-2 border-b px-4">
         <AudioLines className="size-4 shrink-0 text-primary" />
-        <h1 className="shrink-0 text-[13.5px] font-semibold">音色库</h1>
+        <h1 className="shrink-0 text-[13.5px] font-semibold">声音库</h1>
 
-        {/* 单行切换：系统音色 / 克隆音色 */}
+        {/* 单行切换：系统音色 / 主播声音（复刻） */}
         <div className="ml-2 inline-flex rounded-lg bg-muted/60 p-0.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setTab('clone')}
+            className={cn(
+              'rounded-md px-2.5 py-1 transition-colors',
+              tab === 'clone'
+                ? 'bg-background font-medium text-foreground shadow-2xs'
+                : 'text-muted-foreground hover:text-foreground'
+            )}
+          >
+            主播声音 · {voices.length}
+          </button>
           <button
             type="button"
             onClick={() => setTab('system')}
@@ -334,18 +346,6 @@ export function VoicesPage() {
             )}
           >
             系统音色 · {systemVoices.length}
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('clone')}
-            className={cn(
-              'rounded-md px-2.5 py-1 transition-colors',
-              tab === 'clone'
-                ? 'bg-background font-medium text-foreground shadow-2xs'
-                : 'text-muted-foreground hover:text-foreground'
-            )}
-          >
-            克隆音色 · {voices.length}
           </button>
         </div>
 
@@ -622,16 +622,31 @@ export function VoicesPage() {
                   )}
 
                   <div className="mt-auto flex flex-wrap justify-end gap-1.5 pt-1">
+                    {voice.samplePath && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        title="播放录制/上传的原始样本，与复刻效果做 AB 对比"
+                        onClick={() => {
+                          void window.api.audio.playFile(voice.samplePath).then((res) => {
+                            if (!res.ok) toast.error('原声样本播放失败', { description: res.error })
+                          })
+                        }}
+                      >
+                        <FileAudio className="size-3.5" />
+                        听原声
+                      </Button>
+                    )}
                     {voice.status === 'ready' && (
                       <Button
                         size="sm"
                         variant="outline"
                         disabled={previewing !== ''}
-                        title="用这个音色合成一句试听"
+                        title="用这个复刻声音合成一句试听（可与原声 AB 对比）"
                         onClick={() => preview(voice)}
                       >
                         {previewing === voice.id ? <Loader2 className="animate-spin" /> : <Play />}
-                        试听
+                        听复刻
                       </Button>
                     )}
                     <Button
@@ -870,10 +885,14 @@ function NewVoiceDialog({
   }, [connectionId, open])
 
   const pickFile = async () => {
-    const path = await window.api.dialog.pickFile('音频文件', ['wav', 'mp3', 'm4a', 'flac', 'ogg', 'webm'])
+    const path = await window.api.dialog.pickFile('音频或视频文件', ['mp3', 'wav', 'm4a', 'mp4', 'flac', 'ogg', 'webm', 'mov'])
     if (path) {
       setSamplePath(path)
       setUploadInfo('')
+      if (!name.trim()) {
+        const base = fileNameOf(path).replace(/\.[^.]+$/, '')
+        if (base) setName(base.slice(0, 20))
+      }
     }
   }
 
@@ -1125,7 +1144,7 @@ function NewVoiceDialog({
             <div className="flex flex-wrap items-center gap-2">
               <Button type="button" variant="outline" size="sm" className="h-8 bg-background text-xs" onClick={() => void pickFile()}>
                 <Upload className="size-3.5" />
-                选择音频文件
+                选择音频 / MP4
               </Button>
               <Button
                 type="button"
@@ -1163,7 +1182,9 @@ function NewVoiceDialog({
 
             {samplePath && !/\.(mp3|wav|m4a)$/i.test(samplePath) && (
               <p className="text-[11px] text-amber-600">
-                提交或上传时会自动转为 MP3 格式，无需手动转码。
+                {/\.(mp4|mov|mkv)$/i.test(samplePath)
+                  ? '已选视频文件：提交或生成直链时会自动提取人声并转为 MP3（24kHz 单声道），无需手动转码。'
+                  : '提交或生成直链时会自动转为 MP3 格式，无需手动转码。'}
               </p>
             )}
 

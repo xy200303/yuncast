@@ -28,7 +28,7 @@ function readPrefs(): Prefs {
   } catch {
     // 没存过或存坏了：用默认
   }
-  return { displayMode: 'target', density: 'comfortable', showMarkup: false }
+  return { displayMode: 'both', density: 'comfortable', showMarkup: false }
 }
 
 function writePrefs(prefs: Prefs): void {
@@ -55,6 +55,7 @@ interface LiveState {
   clearComments: () => void
   setInboxEvents: (events: LiveInboxEvent[]) => void
   loadHistory: (count?: number) => Promise<void>
+  clearHistory: () => void
   resetLive: () => void
   loadDrafts: (programId: string) => Promise<void>
 }
@@ -105,8 +106,11 @@ export const useLiveStore = create<LiveState>((set, get) => ({
       set({ historyLoading: false })
     }
   },
-  resetLive: () => {
+  clearHistory: () => {
     if (get().history.length > 0) set({ history: [] })
+  },
+  resetLive: () => {
+    set({ drafts: [], history: [], comments: [], inboxEvents: [] })
   }
 }))
 

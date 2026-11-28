@@ -56,7 +56,8 @@ export function UnifiedVoicePicker({
   fixedModelId,
   allowManual = true,
   emptyLabel,
-  placeholder = '选择音色'
+  placeholder = '选择音色',
+  stacked = false
 }: {
   voiceId: string
   onPick: (voiceId: string) => void
@@ -69,6 +70,8 @@ export function UnifiedVoicePicker({
   /** 允许清空（如「留空用本场默认音色」）：传了就在音色下拉第一项放这个选项 */
   emptyLabel?: string
   placeholder?: string
+  /** 窄侧栏两行排布（第一行接入+模型，第二行全宽音色，避免标签被截断） */
+  stacked?: boolean
 }) {
   const allConnections = useAppStore((s) => s.ttsConnections)
   const providers = useAppStore((s) => s.ttsProviders)
@@ -267,10 +270,10 @@ export function UnifiedVoicePicker({
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-2">
+      <div className={stacked ? 'grid grid-cols-2 gap-1.5' : 'flex flex-wrap items-center gap-2'}>
         {/* 服务商（接入） */}
         <Select value={connection?.id ?? ''} onValueChange={changeConnection}>
-          <SelectTrigger className="h-8 min-w-0 flex-1 text-xs" title="服务商接入">
+          <SelectTrigger className={stacked ? 'h-8 w-full min-w-0 text-xs' : 'h-8 min-w-0 flex-1 text-xs'} title="服务商接入">
             <SelectValue placeholder="服务商" />
           </SelectTrigger>
           <SelectContent>
@@ -287,7 +290,7 @@ export function UnifiedVoicePicker({
 
         {/* 模型（锁定 = 播客主持人这类必须挂在指定模型下的场景） */}
         <Select value={modelId} onValueChange={changeModel} disabled={Boolean(fixedModelId)}>
-          <SelectTrigger className="h-8 min-w-0 flex-1 text-xs" title="模型">
+          <SelectTrigger className={stacked ? 'h-8 w-full min-w-0 text-xs' : 'h-8 min-w-0 flex-1 text-xs'} title="模型">
             <SelectValue placeholder="模型" />
           </SelectTrigger>
           <SelectContent>
@@ -310,10 +313,11 @@ export function UnifiedVoicePicker({
         </Select>
 
         {/* 音色：该接入 + 模型下已登记的音色 + 手动输入 */}
-        <Select value={voiceValue} onValueChange={changeVoice}>
-          <SelectTrigger className="h-8 min-w-0 flex-1 text-xs" title="音色">
-            <SelectValue placeholder={placeholder} />
-          </SelectTrigger>
+        <div className={stacked ? 'col-span-2 flex items-center gap-1.5' : 'contents'}>
+          <Select value={voiceValue} onValueChange={changeVoice}>
+            <SelectTrigger className={stacked ? 'h-8 min-w-0 flex-1 text-xs' : 'h-8 min-w-0 flex-1 text-xs'} title="音色">
+              <SelectValue placeholder={placeholder} />
+            </SelectTrigger>
           <SelectContent className="max-h-72">
             {emptyLabel && <SelectItem value={NONE_VALUE}>{emptyLabel}</SelectItem>}
             {unknownId && (
@@ -388,6 +392,7 @@ export function UnifiedVoicePicker({
             {fetchingRemote ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
           </Button>
         )}
+        </div>
       </div>
 
       {/* 当前生效模型能干什么：纯图标 + tooltip（含义见 lib/modelBadges），没能力位就不画这行 */}

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { ProjectRecord } from '../../../shared/types'
 import { useAppStore } from './useAppStore'
+import { useLiveStore } from './useLiveStore'
 
 /**
  * 项目状态（一个项目 = 一个目录 = 一个 project.db）。
@@ -68,21 +69,24 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   close: async () => {
     await window.api.project.close()
     set({ current: null })
+    useLiveStore.getState().resetLive()
     await get().refresh()
   },
 
   remove: async (id) => {
     const result = await window.api.project.remove(id)
     if (!result.ok) throw new Error(result.error)
-    if (get().current?.id === id) set({ current: null })
+    if (get().current?.id === id) {
+      set({ current: null })
+      useLiveStore.getState().resetLive()
+    }
     await get().refresh()
   }
 }))
 
-/** 进入工作区：配置里的「当前节目」跟着项目走，直播台一进来就是它；页面回到直播台 */
+/** 进入工作区：清空旧项目的瞬态列表，配置里的「当前节目」跟着项目走，切项目后默认进入「工作台」 */
 async function enterWorkspace(): Promise<void> {
-  // 导演面板挂的是上一个项目的节目：切项目就摘掉，别让旧项目的标题/上下文带过来
-  useAppStore.getState().setAgentPanelContext(null)
+  useLiveStore.getState().resetLive()
   await useAppStore.getState().loadConfig()
-  useAppStore.getState().setPage('live')
+  useAppStore.getState().setPage('studio')
 }

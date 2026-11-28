@@ -220,7 +220,14 @@ export class TriggerRuntime {
     // 但预制节目（prepared）例外：它的播完/循环是引擎决策（broadcastPolicy），水位触发器不响
     const gate = this.gateProvider?.()
     if (gate && !gate.allowLiveEvents && LIVE_DYNAMIC_EVENTS.has(event.type)) return
-    if (gate?.contentSource !== 'infinite' && gate?.broadcastMode === 'prepared' && (event.type === 'pool.empty' || event.type === 'pool.low')) return
+    // 仅「边播边续写（forever）」或「无限生成」放行水位类触发器；「循环返场（loop）」与「一遍播完（stop）」交由引擎循环/收尾，绝不唤醒 AI 补货
+    if (
+      gate?.contentSource !== 'infinite' &&
+      (gate?.broadcastMode === 'prepared' || gate?.endMode !== 'forever') &&
+      (event.type === 'pool.empty' || event.type === 'pool.low')
+    ) {
+      return
+    }
 
     for (const trigger of this.triggers) {
       if (!trigger.enabled || trigger.on.event !== event.type) continue

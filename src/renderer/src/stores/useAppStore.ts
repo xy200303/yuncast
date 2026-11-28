@@ -29,11 +29,9 @@ import {
 } from '../theme/applyAppearance'
 import { rememberRemoteVoices } from '../lib/voice'
 
-/** 项目工作区的导航页（设置是全局弹窗，不在页面流里）。key 同时用作路由和 store 状态。 */
-export const NAV_PAGES = ['live', 'voices', 'sessions', 'stats'] as const
+/** 项目工作区的导航页：工作台 / 直播台 / 资料库 / 声音库 + 数据记录页 */
+export const NAV_PAGES = ['studio', 'onair', 'materials', 'voices', 'sessions', 'stats'] as const
 export type NavPage = (typeof NAV_PAGES)[number]
-export type AgentPanelMode = 'floating' | 'docked' | 'minimized'
-export type AgentPanelTab = 'director' | 'interaction'
 export type SettingsPaneId =
   | 'appearance'
   | 'director'
@@ -45,11 +43,6 @@ export type SettingsPaneId =
   | 'comment'
   | 'mcp'
   | 'about'
-
-export interface AgentPanelContext {
-  kind: 'draft' | 'live' | 'general'
-  programId?: string
-}
 
 /** 服务商清单的纯数据形态：类型从 preload 暴露的 API 反推，渲染层不 import 主进程模块 */
 export type LlmProviderManifest = Awaited<ReturnType<typeof window.api.providers.llmList>>[number]
@@ -72,17 +65,6 @@ interface AppState {
   settingsPane: SettingsPaneId | null
   setSettingsOpen: (open: boolean) => void
   openSettings: (pane?: SettingsPaneId) => void
-
-
-  agentPanelMode: AgentPanelMode
-  agentPanelTab: AgentPanelTab
-  agentPanelContext: AgentPanelContext | null
-  agentPanelWidth: number
-  setAgentPanelMode: (mode: AgentPanelMode) => void
-  setAgentPanelTab: (tab: AgentPanelTab) => void
-  openAgentPanel: (context?: AgentPanelContext, tab?: AgentPanelTab) => void
-  setAgentPanelContext: (context: AgentPanelContext | null) => void
-  setAgentPanelWidth: (width: number) => void
 
   theme: AppTheme
   accent: AppAccent
@@ -141,28 +123,13 @@ interface AppState {
 }
 
 export const useAppStore = create<AppState>()((set, get) => ({
-  page: 'live',
+  page: 'studio',
   setPage: (page) => set({ page }),
 
   settingsOpen: false,
   settingsPane: null,
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
   openSettings: (pane) => set({ settingsOpen: true, settingsPane: pane ?? null }),
-
-
-  agentPanelMode: 'minimized',
-  agentPanelTab: 'director',
-  agentPanelContext: null,
-  agentPanelWidth: 380,
-  setAgentPanelMode: (agentPanelMode) => set({ agentPanelMode }),
-  setAgentPanelTab: (agentPanelTab) => set({ agentPanelTab }),
-  openAgentPanel: (agentPanelContext, tab) => set({
-    agentPanelMode: get().page === 'live' ? 'docked' : 'floating',
-    ...(tab ? { agentPanelTab: tab } : {}),
-    ...(agentPanelContext ? { agentPanelContext } : {})
-  }),
-  setAgentPanelContext: (agentPanelContext) => set({ agentPanelContext }),
-  setAgentPanelWidth: (agentPanelWidth) => set({ agentPanelWidth: Math.max(320, Math.min(window.innerWidth / 2, agentPanelWidth)) }),
 
   theme: bootTheme,
   accent: bootAccent,

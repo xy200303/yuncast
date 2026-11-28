@@ -35,11 +35,11 @@ export interface BroadcastPolicy {
   readonly allowsPoolTriggers: boolean
 }
 
-/** 滚动直播：整库装载 + 后台滚动合成；见底看上限，没到等续写（允许冷场），到了按本场收尾 */
+/** 滚动直播：整库装载 + 后台滚动合成；只有 endMode='forever'（边播边续写）才会唤醒 AI 自动补货，loop/stop 严守不补货 */
 function rollingPolicy(pb: ProgramPlaybackService, session: SessionConfig): BroadcastPolicy {
   return {
     autoReloadOnReady: true,
-    allowsPoolTriggers: true,
+    allowsPoolTriggers: session.endMode === 'forever',
     load: (program) => pb.loadProgramDraftUnits(program.id),
     // 预合成档：开播前就该全部合好（预检会拦），开播后不再后台补蒸
     kickSynthesis: (program) => {
@@ -51,15 +51,15 @@ function rollingPolicy(pb: ProgramPlaybackService, session: SessionConfig): Broa
         if (pb.hasIncomingDraftUnits(program.id)) return 'wait'
         return 'wrap-up'
       }
-      // 一直播：不重播旧段，叫主播接着写新桥段（到硬上限才退化成等）
+      // 边播边续写：不重播旧段，叫主播接着写新桥段（到硬上限才退化成等）
       if (session.endMode === 'forever') return 'grow'
-      // 循环返场：首轮没播完 = 接着播（不是循环）；全播过了才允许回卷重播
-      if (!pb.hasFreshDraftUnits(program.id) && !pb.atDraftCap(program.id)) return 'wait'
+      // 循环返场：有正在合成中的段落先等，全部播完立即回卷重播已有音频（绝不叫 AI 补货）
+      if (pb.hasIncomingDraftUnits(program.id)) return 'wait'
       return 'reload'
     },
     reload: (program) => pb.rewindPool() || pb.loadProgramDraftUnits(program.id),
-    // 到顶了叫也写不进，循环闸门会接管，不白烧一轮 LLM
-    shouldAutoWrite: (program) => !pb.atDraftCap(program.id)
+    // 仅「边播边续写（forever）」允许低水位自动叫 AI 续写；循环返场（loop）与一遍播完（stop）零补货、零额外 token
+    shouldAutoWrite: (program) => session.endMode === 'forever' && !pb.atDraftCap(program.id)
   }
 }
 

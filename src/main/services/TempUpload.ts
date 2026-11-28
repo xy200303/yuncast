@@ -1,7 +1,7 @@
-import { readFile, stat } from 'node:fs/promises'
+import { readFile, rm, stat } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { ensureCloneSample, sampleFormat } from './audio/sampleAudio'
+import { ensureCloneSample, isCloneReadyFormat } from './audio/sampleAudio'
 
 /**
  * 临时文件托管：把本地样本上传到一个匿名临时文件站，换回一个公网直链。
@@ -99,19 +99,11 @@ const PROVIDERS: Provider[] = [
 ]
 
 export class TempUploadService {
-  /** 上传本地文件换公网直链；逐个试候选托管方，全失败则把每个的原因拼起来返回 */
+  /** 上传本地文件换公网直链；非 WAV/MP3/M4A（含 MP4 视频）先转成 MP3 再校验体积并上传 */
   async upload(filePath: string): Promise<TempUploadResult> {
-    let file: Buffer
     try {
-      const info = await stat(filePath)
-      if (!info.isFile()) return { ok: false, error: `不是一个文件：${filePath}` }
-      if (info.size > MAX_BYTES) {
-        return {
-          ok: false,
-          error: `样本 ${(info.size / 1024 / 1024).toFixed(1)}MB 超过 10MB 上限：百炼复刻只收 10-20 秒的短样本`
-        }
-      }
-      file = await readFile(filePath)
+      const srcInfo = await stat(filePath)
+      if (!srcInfo.isFile()) return { ok: false, error: `不是一个文件：${filePath}` }
     } catch (error) {
       return {
         ok: false,
@@ -119,39 +111,57 @@ export class TempUploadService {
       }
     }
 
-    // 复刻接口只收 WAV/MP3/M4A：录出来的 webm 之类先转成 mp3 再上传，用户不用管格式
+    // 复刻接口只收 WAV/MP3/M4A：MP4 视频/录制的 webm 等先去视频轨转成轻量化 24kHz 单声道 MP3，
+    // 再检查 ≤10MB 上限（否则一段 15 秒的 1080p MP4 原文件 20MB 会被误拦，转完 MP3 仅 ~250KB）
     let uploadPath = filePath
-    let uploadFile = file
-    if (!['mp3', 'wav', 'm4a'].includes(sampleFormat(filePath))) {
-      const prepared = await ensureCloneSample(filePath, join(tmpdir(), 'yuncast-upload'))
-      if (!prepared.ok || !prepared.path) {
-        return { ok: false, error: prepared.error ?? '样本转码失败' }
-      }
-      uploadPath = prepared.path
-      uploadFile = await readFile(prepared.path)
-    }
-
-    const fileName = basename(uploadPath)
-    const mime = mimeOf(fileName)
-
-    const failures: string[] = []
-    for (const provider of PROVIDERS) {
-      try {
-        const url = await provider.upload(uploadFile, fileName, mime)
-        return {
-          ok: true,
-          url,
-          provider: provider.name,
-          expiresIn: provider.expiresIn,
-          converted: uploadPath !== filePath
+    let tempConverted = ''
+    try {
+      if (!isCloneReadyFormat(filePath)) {
+        const prepared = await ensureCloneSample(filePath, join(tmpdir(), 'yuncast-upload'))
+        if (!prepared.ok || !prepared.path) {
+          return { ok: false, error: prepared.error ?? '样本转 MP3 失败' }
         }
-      } catch (error) {
-        failures.push(`${provider.name}：${error instanceof Error ? error.message : String(error)}`)
+        uploadPath = prepared.path
+        tempConverted = prepared.path
       }
-    }
-    return {
-      ok: false,
-      error: `临时文件站都连不上（国内网络常见）——${failures.join('；')}。可以自己把样本传到任意可公网访问的地址后粘贴`
+
+      const info = await stat(uploadPath)
+      if (info.size > MAX_BYTES) {
+        return {
+          ok: false,
+          error: `音频样本 ${(info.size / 1024 / 1024).toFixed(1)}MB 超过 10MB 上限：百炼复刻只收 10–60 秒的短样本`
+        }
+      }
+      const uploadFile = await readFile(uploadPath)
+      const fileName = basename(uploadPath)
+      const mime = mimeOf(fileName)
+
+      const failures: string[] = []
+      for (const provider of PROVIDERS) {
+        try {
+          const url = await provider.upload(uploadFile, fileName, mime)
+          return {
+            ok: true,
+            url,
+            provider: provider.name,
+            expiresIn: provider.expiresIn,
+            converted: Boolean(tempConverted)
+          }
+        } catch (error) {
+          failures.push(`${provider.name}：${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      return {
+        ok: false,
+        error: `临时文件站都连不上（国内网络常见）——${failures.join('；')}。可以自己把样本传到任意可公网访问的地址后粘贴`
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        error: `样本处理或读取失败：${error instanceof Error ? error.message : String(error)}`
+      }
+    } finally {
+      if (tempConverted) await rm(tempConverted, { force: true }).catch(() => undefined)
     }
   }
 }

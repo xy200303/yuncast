@@ -3,7 +3,7 @@ import { defineConfig } from 'vitepress'
 const SITE_URL = 'https://yuncast.xyun.dev'
 const SITE_NAME = '小云播客坊 YunCast'
 const SITE_DESC =
-  '面向不会直播的商家与实体店：桌面工作台把写稿、配音、播出、控场、互动串成一条流水线。一个项目就是一个目录，声音可克隆成店家的，成品音频能整场导出。开源免费（MIT），当前发布 Windows 安装包。'
+  '开源免费（MIT）的 AI 直播与跨境多语种带货桌面工作台：资料库填中文卖点，AI 生成中文或泰语、印尼语、英语等 18 语种口播稿并同屏双语对照；内置五家语音复刻、直播间实景声床与中文实时译外语插播，一人即可低成本开播。'
 const OG_IMAGE = `${SITE_URL}/og-image.png`
 
 const softwareJsonLd = {
@@ -14,7 +14,7 @@ const softwareJsonLd = {
   description: SITE_DESC,
   url: SITE_URL,
   downloadUrl: 'https://github.com/xy200303/yuncast/releases/latest',
-  softwareVersion: '0.4.3',
+  softwareVersion: '0.5.0',
   applicationCategory: 'MultimediaApplication',
   operatingSystem: 'Windows',
   inLanguage: 'zh-CN',
@@ -22,9 +22,9 @@ const softwareJsonLd = {
   offers: { '@type': 'Offer', price: '0', priceCurrency: 'CNY' },
   license: 'https://opensource.org/licenses/MIT',
   author: { '@type': 'Person', name: '小云', email: '3483421977@qq.com', url: 'https://github.com/xy200303' },
-  keywords: 'AI直播,AI主播,无人直播,直播带货,声音克隆,TTS,有声书,播客,评论自动回复,虚拟主播',
+  keywords: 'AI直播,跨境直播,泰语直播,多语种直播,AI主播,无人直播,直播带货,声音克隆,TTS,双语提词,虚拟主播',
   featureList:
-    'AI 导演写稿,项目制工作台,三步开播,声音克隆,评论自动互动,播放顺序只认稿子,虚拟声卡,音频导出 MP3/WAV,用量看板'
+    '工作台与直播台双页分离,18语种跨境双语同屏对照与中文实时译外语插播,五大语音服务商接入与视频声音复刻,直播间实景声床与自动闪避,四轨混音与双人交叠对谈,多设备虚拟声卡路由,窗口内录带声音MP4,整场音频导出MP3/WAV,本机MCP与CLI开放接口'
 }
 
 const websiteJsonLd = {
@@ -48,12 +48,9 @@ export default defineConfig({
   sitemap: { hostname: SITE_URL },
   head: [
     ['link', { rel: 'icon', href: '/logo.svg' }],
-    // 正文与标题同一套字：拉丁走 Inter（主题自带），中文走 Noto Sans SC
-    // （SIL OFL，自托管、按 unicode-range 切片，浏览器只取用到的那几片；可变字重 300–800）
     ['link', { rel: 'stylesheet', href: '/fonts/noto/noto-sans-sc.css' }],
-    // 等宽：编号、版本号、代码块用它，跨平台一致（latin 切片，84KB）
     ['link', { rel: 'stylesheet', href: '/fonts/mono/jetbrains-mono.css' }],
-    ['meta', { name: 'keywords', content: 'AI直播,AI主播,无人直播,直播带货,商品宣讲,声音克隆,TTS语音合成,有声书制作,播客制作,评论自动回复,虚拟主播,直播软件,小云播客坊,YunCast' }],
+    ['meta', { name: 'keywords', content: 'AI直播,跨境直播,泰语直播,东南亚直播,多语种带货,AI主播,直播带货,声音克隆,TTS语音合成,双语提词,播客制作,虚拟主播,小云播客坊,YunCast' }],
     ['meta', { name: 'author', content: '小云 (xy200303)' }],
     ['meta', { name: 'robots', content: 'index, follow, max-image-preview:large, max-snippet:-1' }],
     ['meta', { name: 'theme-color', content: '#fbfbf9' }],
@@ -61,19 +58,18 @@ export default defineConfig({
     ['meta', { property: 'og:type', content: 'website' }],
     ['meta', { property: 'og:site_name', content: SITE_NAME }],
     ['meta', { property: 'og:locale', content: 'zh_CN' }],
-    ['meta', { property: 'og:title', content: `${SITE_NAME} - 不会直播，也能自己开一场` }],
+    ['meta', { property: 'og:title', content: `${SITE_NAME} - 国内带货与跨境多语种 AI 直播工作台` }],
     ['meta', { property: 'og:description', content: SITE_DESC }],
     ['meta', { property: 'og:url', content: SITE_URL }],
     ['meta', { property: 'og:image', content: OG_IMAGE }],
     ['meta', { property: 'og:image:width', content: '1200' }],
     ['meta', { property: 'og:image:height', content: '630' }],
-    ['meta', { property: 'og:image:alt', content: '小云播客坊 YunCast - AI 直播工作台' }],
+    ['meta', { property: 'og:image:alt', content: '小云播客坊 YunCast - AI 直播与跨境双语工作台' }],
     // Twitter
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
-    ['meta', { name: 'twitter:title', content: `${SITE_NAME} - 不会直播，也能自己开一场` }],
+    ['meta', { name: 'twitter:title', content: `${SITE_NAME} - 国内带货与跨境多语种 AI 直播工作台` }],
     ['meta', { name: 'twitter:description', content: SITE_DESC }],
     ['meta', { name: 'twitter:image', content: OG_IMAGE }],
-    // 结构化数据：软件 + 站点（FAQPage 由首页 Home.vue 注入，与可见 FAQ 一致）
     ['script', { type: 'application/ld+json' }, JSON.stringify(softwareJsonLd)],
     ['script', { type: 'application/ld+json' }, JSON.stringify(websiteJsonLd)]
   ],
@@ -90,7 +86,7 @@ export default defineConfig({
     logo: '/logo.svg',
     nav: [
       { text: '首页', link: '/' },
-      { text: '演示', link: '/#demo' },
+      { text: '实播演示', link: '/#demo' },
       { text: '使用文档', link: '/guide/quickstart' },
       { text: '下载', link: '/download' }
     ],
@@ -119,7 +115,7 @@ export default defineConfig({
     lastUpdated: { text: '最后更新' },
     footer: {
       message:
-        '基于 MIT 协议发布 · <a href="https://yuncast.xyun.dev/guide/quickstart.html">快速上手</a> · <a href="https://yuncast.xyun.dev/guide/concepts.html">核心概念</a> · <a href="https://yuncast.xyun.dev/guide/interface.html">界面一览</a> · <a href="https://yuncast.xyun.dev/guide/cost.html">费用与选型</a> · <a href="https://yuncast.xyun.dev/guide/troubleshooting.html">运行要求与排错</a> · <a href="https://yuncast.xyun.dev/download.html">下载</a> · <a href="https://github.com/xy200303/yuncast/releases">更新日志</a> · <a href="https://github.com/xy200303/yuncast/issues">反馈问题</a>',
+        '基于 MIT 协议开源 · <a href="https://yuncast.xyun.dev/guide/quickstart.html">快速上手</a> · <a href="https://yuncast.xyun.dev/guide/concepts.html">核心概念</a> · <a href="https://yuncast.xyun.dev/guide/interface.html">界面一览</a> · <a href="https://yuncast.xyun.dev/guide/cost.html">费用与选型</a> · <a href="https://yuncast.xyun.dev/guide/troubleshooting.html">运行要求与排错</a> · <a href="https://yuncast.xyun.dev/download.html">下载</a> · <a href="https://github.com/xy200303/yuncast/releases">更新日志</a> · <a href="https://github.com/xy200303/yuncast/issues">反馈问题</a>',
       copyright: 'Copyright © 2026 小云播客坊 YunCast'
     }
   }

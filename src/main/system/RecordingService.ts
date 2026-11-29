@@ -145,7 +145,10 @@ export class RecordingService {
     if (!contents || contents.isDestroyed()) return { ok: false, error: '主窗口不可用，无法启动录屏' }
 
     const win = BrowserWindow.fromWebContents(contents)
-    if (win && !win.isDestroyed() && win.isMinimized()) win.restore()
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore()
+      win.showInactive()
+    }
 
     const stamp = new Date()
     const pad = (n: number, w = 2) => String(n).padStart(w, '0')
@@ -221,8 +224,25 @@ export class RecordingService {
   async captureScreenshot(name?: string): Promise<{ ok: true; file: string } | { ok: false; error: string }> {
     const contents = this.getContents()
     if (!contents || contents.isDestroyed()) return { ok: false, error: '主窗口不可用，无法截图' }
+    const win = BrowserWindow.fromWebContents(contents)
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore()
+      win.showInactive()
+    }
     try {
-      const image = await contents.capturePage()
+      let image: Electron.NativeImage
+      try {
+        image = await contents.capturePage()
+      } catch (firstErr) {
+        // Windows 下窗口被完全遮挡时 Viz 合成器可能挂起抛 UnknownVizError：用 showInactive 唤醒表面不抢焦点再试一次
+        if (win && !win.isDestroyed()) {
+          win.showInactive()
+          await new Promise((r) => setTimeout(r, 120))
+        }
+        image = await contents.capturePage().catch(() => {
+          throw firstErr
+        })
+      }
       if (image.isEmpty()) return { ok: false, error: '截图失败：画面为空' }
       const stamp = new Date()
       const pad = (n: number, w = 2) => String(n).padStart(w, '0')

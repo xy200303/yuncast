@@ -5,6 +5,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 dns.setDefaultResultOrder('ipv4first')
+// 禁用窗口遮挡节流：确保窗口在后台被其它软件遮挡时，应用内录屏与弹窗过渡动画照常全帧率推进
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion')
 import { BRAND_DISPLAY } from '../shared/brand'
 import { IPC } from '../shared/ipc-channels'
 import type {

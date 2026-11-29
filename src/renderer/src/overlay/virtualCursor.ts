@@ -67,11 +67,23 @@ function ripple(x: number, y: number): void {
 function dispatchClick(x: number, y: number): boolean {
   const target = document.elementFromPoint(x, y)
   if (!target) return false
-  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
-    target.dispatchEvent(
-      new MouseEvent(type, { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y })
+  const common = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button: 0, ctrlKey: false }
+  const popupTrigger = target.closest('[aria-haspopup="menu"], [aria-haspopup="listbox"], [role="combobox"]')
+  if (popupTrigger) {
+    popupTrigger.dispatchEvent(
+      new PointerEvent('pointerdown', { ...common, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true })
     )
+    return true
   }
+  target.dispatchEvent(
+    new PointerEvent('pointerdown', { ...common, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true })
+  )
+  target.dispatchEvent(new MouseEvent('mousedown', { ...common, buttons: 1 }))
+  target.dispatchEvent(
+    new PointerEvent('pointerup', { ...common, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true })
+  )
+  target.dispatchEvent(new MouseEvent('mouseup', { ...common, buttons: 0 }))
+  target.dispatchEvent(new MouseEvent('click', { ...common, buttons: 0 }))
   return true
 }
 
@@ -80,18 +92,20 @@ function animateTo(x: number, y: number, durationMs: number): Promise<void> {
     const fromX = curX
     const fromY = curY
     const start = performance.now()
-    const step = (now: number) => {
-      if (performance.now() < followUntil) {
+    // 使用 16ms 定时器而非 requestAnimationFrame：窗口被其它软件遮挡时 rAF 会被系统合成器挂起导致录屏自动化卡死
+    const step = () => {
+      const now = performance.now()
+      if (now < followUntil) {
         resolve()
         return
       }
       const t = durationMs <= 0 ? 1 : Math.min(1, (now - start) / durationMs)
       const eased = 1 - (1 - t) ** 3
       place(fromX + (x - fromX) * eased, fromY + (y - fromY) * eased)
-      if (t < 1) requestAnimationFrame(step)
+      if (t < 1) setTimeout(step, 16)
       else resolve()
     }
-    requestAnimationFrame(step)
+    step()
   })
 }
 
@@ -140,8 +154,12 @@ export function initVirtualCursor(): void {
   )
 
   window.__vc = {
-    moveTo: (x, y, durationMs = 600) => animateTo(x, y, durationMs),
+    moveTo: (x, y, durationMs = 600) => {
+      followUntil = 0
+      return animateTo(x, y, durationMs)
+    },
     click: async (x, y, durationMs = 600) => {
+      followUntil = 0
       await animateTo(x, y, durationMs)
       ripple(x, y)
       await new Promise((r) => setTimeout(r, 120))

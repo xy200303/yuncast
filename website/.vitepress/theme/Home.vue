@@ -4,7 +4,9 @@ import { withBase } from 'vitepress'
 import DotField from './components/DotField.vue'
 import SignalStrip from './components/SignalStrip.vue'
 import { EASE, hasFinePointer, initSmoothScroll, loadMotion, prefersReduced } from './motion/engine'
+import shotStudio from '../../guide/screenshots/studio.png'
 import shotLive from '../../guide/screenshots/live.png'
+import shotMaterials from '../../guide/screenshots/materials.png'
 import shotVoices from '../../guide/screenshots/voices.png'
 import shotSessions from '../../guide/screenshots/sessions.png'
 import shotStats from '../../guide/screenshots/stats.png'
@@ -28,51 +30,64 @@ const ICONS = {
 
 /** 首屏数字条：只放本仓库可验证的事实，不编造"用户数 / 客户 logo"这类背书 */
 const stats = [
-  { value: '1 个项目', label: '一个目录就够', note: '场次、稿子、对话、记录都在 project.db' },
-  { value: '3 步', label: '写稿 → 合成 → 播放', note: '同一个弹窗，随时退回去改' },
-  { value: '0 服务端', label: '数据只落本机', note: '除你自配的云 API 外不外发任何数据' },
-  { value: 'MIT', label: '开源免费', note: '主进程与界面同仓，可自行构建' }
+  { value: '18 种语言', label: '跨境双语同屏对照', note: '中文录卖点，泰 / 越 / 印 / 英等母语直出并附中文字幕' },
+  { value: '5 家语音', label: '主流 TTS 直连与复刻', note: '百炼 · 火山 · MiniMax · Fish · ElevenLabs' },
+  { value: '0 服务端', label: '项目即目录只落本机', note: '文稿、音频、场次全在本地文件夹，拷走即备份' },
+  { value: 'MIT', label: '完全开源免费', note: '无月租抽成，仅自备云 API Key 按量直连' }
 ]
 
-/** 三条主线：写稿 / 播出 / 互动。每条 = 一句主张 + 四条能力 + 一个文档出口 */
+/** 四条核心能力主线：跨境双语 / 写稿备场 / 实景播出 / 现场互动 */
 const tracks = [
   {
-    id: 'write',
-    name: '写稿',
-    lead: '在建好的项目里说清商品、卖点和受众，导演按场景逐段写；语言、形态、风格随每次任务书传给它。',
-    to: '/guide/quickstart',
-    toText: '看写稿流程',
+    id: 'cross',
+    name: '跨境双语降本',
+    lead: '不用高薪聘请外籍主播与双语助播。资料库只需填中文商品参数，AI 直接生成地道泰语、印尼语、越南语、英语口播稿，同屏逐句对照中文，一人即可盯满东南亚与欧美专场。',
+    to: '/guide/concepts',
+    toText: '看跨境双语机制',
     items: [
-      { t: '按场景写', d: '项目里定好的场景序列，开场、展开、收尾各写各的' },
-      { t: '报价必须查证', d: '价格只认查过资料的口径，查不到会明说而不是编' },
-      { t: '逐条可改', d: '改一条只影响这一条，已经合成好的音频不会被动' },
-      { t: '语言不串', d: '日语场景写中文稿会被写稿工具直接拒收，要求整段重写' }
+      { t: '中文喂料外语出稿', d: '资料库填中文价格与卖点，AI 按当地母语直播语感写稿，严格核对数字不乱编' },
+      { t: '双语三态一键切', d: '工作台与直播台顶栏随时切换「双语对照 / 播报原文 / 仅中文」，不懂小语种也能审稿盯场' },
+      { t: '中文插播自动译外语', d: '开播中在底部输入框直接敲中文回车，导演自动译成地道目标外语并排入下一句播出' },
+      { t: '循环返场零重复计费', d: '15–20 分钟精品双语稿合成一次即可整晚循环复用本地缓存，单场 API 成本仅数元' }
+    ]
+  },
+  {
+    id: 'write',
+    name: '写稿与复刻',
+    lead: '极简文档流工作台内置五套实战风格包，AI 编剧写出带自然气口与重音的口播短句群；支持拖入短视频一键复刻真人主播音色与说话风格 DNA。',
+    to: '/guide/quickstart',
+    toText: '看三步备稿流程',
+    items: [
+      { t: '五套实战风格包', d: '覆盖口语化日常感、商业获客答疑、痛点种草带货、深度双人播客与深夜治愈电台' },
+      { t: '短视频直接复刻嗓音', d: '支持拖入 MP4/MOV 视频自动截取最清晰 18 秒人声段并降噪提纯，提取说话风格 DNA' },
+      { t: '单段润色与差异对比', d: '任意段落可独立试听、一键口语润色，或输入指令原地改写并查看红绿增删对比' },
+      { t: '多角色分轨配音', d: '双人搭档或多人圆桌节目可为每位说话人单独绑定不同服务商与音色' }
     ]
   },
   {
     id: 'play',
-    name: '播出',
-    lead: '写稿、合成、开播是同一个配置弹窗里的三步，随时能退回去改；播出后顺序只认稿子，循环不会复制话术库。',
+    name: '实景声场播出',
+    lead: '音乐播放器式直播台居中滚屏高亮当前句，点击任意段随时跳播；内置直播间实景声床与 48kHz 四轨混音，彻底告别机器人干声感。',
     to: '/guide/concepts',
-    toText: '看播出机制',
+    toText: '看混音与声场设计',
     items: [
-      { t: '三步开播', d: '写稿 → 合成 → 播放，每步的按钮跟着当前状态变' },
-      { t: '合成时机三档', d: '预合成 / 边播边合 / 实时，开播前要不要合成完由你定' },
-      { t: '收尾三档', d: '一遍播完 / 循环返场 / 一直播（播完接着写新内容）' },
-      { t: '顺序只认稿子', d: '循环从第一段重来、上一段复用同一段、现场插话不复播' }
+      { t: '直播间实景声床', d: '内置门店展厅实景、轻快带货暖场垫音与自然空气底声，主播开口自动压低 -13 dB 闪避' },
+      { t: '四轨立体声混音', d: '支持双人换人句尾 130ms 自然交叠抢话、轻声附和、微吸气起音与气口余弦柔淡出' },
+      { t: '多声卡独立路由', d: '同时勾选耳机监听与 VB-CABLE 虚拟声卡送入抖音直播伴侣 / OBS / TikTok Live Studio' },
+      { t: '音稿强一致保护', d: '切换音色或改动文字后旧音频自动标为待重配，杜绝画面字幕与播报声音脱节' }
     ]
   },
   {
     id: 'chat',
-    name: '互动',
-    lead: '评论先进事件流去重、归组、按批交给导演；要不要接由顶栏「自动响应」开关决定，播出中改完立刻生效。',
+    name: '实时互动控场',
+    lead: '工作台 AI 编剧与直播台直播导演双会话物理隔离；观众弹幕去重攒批后交由导演自然接话，随时可插播或按住空格键真人麦克风接管。',
     to: '/guide/interface',
-    toText: '看界面说明',
+    toText: '看直播台控场说明',
     items: [
-      { t: '先聚合再给导演', d: '同人同内容去重、按批送达，评论洪峰也不刷屏' },
-      { t: '自己判断回不回', d: '不值得回的话就不回，不会为了热闹硬刷话' },
-      { t: '人工随时插播', d: '插话排在最前播完，队列从原位置继续，不参与循环复播' },
-      { t: '拿不准就问你', d: '价格、承诺、违规风险这类，弹请示卡等你点一下' }
+      { t: '写播双脑分配模型', d: '写稿可配深度推理模型打磨话术，现场互动可单配极速模型秒回公屏提问' },
+      { t: '三档互动随时切', d: '顶栏一键切换「全自动回应 / 半自动审批 / 仅播主线」，夜间挂播切主线零大模型消耗' },
+      { t: '自然气口平滑让位', d: '插播与弹幕回复就绪后等当前句读到气口再柔和淡出切入，绝不生硬切断半截字' },
+      { t: '按住空格真人接管', d: '按住键盘空格键 AI 秒静音让位给真人麦克风说话，松开后自动续播原队列' }
     ]
   }
 ]
@@ -80,8 +95,20 @@ const tracks = [
 /** 更新日志：只写仓库里查得到的事实（与 CHANGELOG.md 对齐） */
 const changelog = [
   {
-    v: 'v0.4.3',
+    v: 'v0.5.0',
     when: '最新',
+    items: [
+      '工作台与直播台双页分离：连续文档流写稿配音 + 音乐播放器式双语提词直播台，AI 编剧与直播导演双会话隔离',
+      '补齐五大语音服务商：阿里云百炼、火山引擎、MiniMax、Fish Audio、ElevenLabs 全部支持本地声音复刻与真流式合成',
+      '视频直接复刻与风格 DNA：支持拖入 MP4/MOV 自动截取 18 秒人声窗并降噪提纯，支持一键提取参考音频说话风格 DNA',
+      '直播间实景声床与四轨混音：内置展厅实景、暖场律动、室内空气三套无缝声床（开口自动 -13dB 闪避），支持双人句尾交叠抢话',
+      '真人直播声学保护：锁定复刻音色原生声线基座，拦截会导致中文失调的未闭合耳语标签，重做五套商业直播风格预设',
+      '恢复标题栏快捷录屏与截图：仅采集本应用窗口画面并合入主进程 48kHz 内录混音导出 MP4；主进程完成零循环依赖领域重构'
+    ]
+  },
+  {
+    v: 'v0.4.3',
+    when: '多主播与多设备',
     items: [
       '合成前按稿子自动识别主播，每个主播单独配音色；卡片显示的就是这一段实际用的嗓子',
       '输出设备像直播软件一样从播放条喇叭配：设备可多选、每台单独调音量，同时送扬声器与虚拟声卡',
@@ -183,128 +210,118 @@ const localFirst = [
   }
 ]
 
-/** 三种播出方式：对应「合成策略 / 播放策略」，写法与节目编辑弹窗里的选项一致 */
+/** 三种收尾与合成搭配：与工作台和直播台底部控台一致 */
 const modes = [
   {
-    name: '预合成',
-    tag: '开播前做完',
-    synth: '整版底稿一次合成完，逐单元可重试、可导入外部录音',
-    fit: '有声书、播客、需要导出的成片内容'
+    name: '循环返场',
+    tag: '最稳最省钱',
+    synth: '在工作台一键全部配音并试听满意，开播后整轮循环复用本地音频缓存',
+    fit: '主力爆品专场、跨境夜间挂播：循环重播零接口消耗，仅临时插播单句计费'
   },
   {
-    name: '边播边合',
-    tag: '滚动',
-    synth: '播一段备几段，补货跟不上时等一下',
-    fit: '直播带货：边播边写，后面的稿子还能改'
+    name: '边播边续写',
+    tag: '长时段不重样',
+    synth: '待播队列快见底时自动唤醒直播导演，结合现场气氛接着写新段落合成续播',
+    fit: '长时段陪伴电台、多话题连讲：整晚内容自然延展不断档'
   },
   {
-    name: '实时',
-    tag: '流式',
-    synth: '逐句合成、边生成边播，首句最快出声',
-    fit: '纯互动 / 闲聊：没有整版底稿，现场生成'
+    name: '一遍播完',
+    tag: '定长专场 / 录制成片',
+    synth: '按文稿顺序完整播完一轮后自动收尾下播，场次记录支持一键导出整场 MP3/WAV',
+    fit: '双人深度播客、新品发布会、跨境短视频口播成片制作'
   }
 ]
 
-/** 一条流水线：从写稿到复盘 */
+/** 一条流水线：从填资料到留档导出 */
 const pipeline = [
-  { icon: ICONS.pen, title: '写稿', desc: '导演按项目里的场景写底稿，进卡片流等你过目' },
-  { icon: ICONS.waveform, title: '合成', desc: '选本场音色与合成时机，已合成的段落会标出来' },
-  { icon: ICONS.monitor, title: '播出', desc: '开播后按稿子顺序播，循环从第一段重来' },
-  { icon: ICONS.message, title: '互动', desc: '评论进事件流，导演看一条回一条，或攒一批一起回' },
-  { icon: ICONS.chart, title: '留档', desc: '每场留下逐条话术、评论与用量，方便复盘和再播' }
+  { icon: ICONS.drive, title: '录中文资料', desc: '在资料库填入商品价格、卖点与售后口径，导入参考文档' },
+  { icon: ICONS.pen, title: '生成双语稿', desc: '选中文或 18 种外语，AI 编剧写出自然口播稿并逐句附中文对照' },
+  { icon: ICONS.waveform, title: '试听与配音', desc: '选五家服务商或复刻音色一键配音，不满意的句子可单独润色重配' },
+  { icon: ICONS.monitor, title: '声床滚屏开播', desc: '开启直播间实景声床与虚拟声卡路由，双语歌词舞台居中滚屏播出' },
+  { icon: ICONS.message, title: '中文插播控场', desc: '随时敲中文自动译成外语插播或按住空格真人接管，收播自动归档' }
 ]
 
 const showcase = [
-  { src: shotLive, title: '直播台', desc: '一条卡片流看全部内容，底部播放条管进度与上一段/下一段' },
-  { src: shotVoices, title: '音色库', desc: '云端音色与克隆音色，克隆前可试听，音色绑定接入与模型' },
-  { src: shotSessions, title: '场次记录', desc: '每场留档，逐条试听、整场导出' },
-  { src: shotStats, title: '统计', desc: '概览、排行与热词、用量，按项目归组看趋势' }
+  { src: shotStudio, title: '工作台（双语文档流）', desc: '极简文档流编排口播稿，外语场同屏逐句对照中文，右侧 AI 编剧随时核价改词' },
+  { src: shotLive, title: '直播台（滚屏提词与控场）', desc: '居中高亮在播句、顶栏一键开启实景声床，底部输入中文即可自动译为外语插播' },
+  { src: shotMaterials, title: '资料库（商品与事实卡）', desc: '集中管理真实价格、规格与售后口径，写稿和答疑严格核实不瞎编' },
+  { src: shotVoices, title: '声音库（五家服务商与复刻）', desc: '支持百炼、火山、MiniMax、Fish、ElevenLabs 云端多语种音色与短视频人声复刻' },
+  { src: shotSessions, title: '场次记录（逐句回放与导出）', desc: '自动归档每场播出的全部话术、弹幕与事件，支持整场导出 MP3 / WAV' },
+  { src: shotStats, title: '数据与用量（成本透明可查）', desc: '按项目汇总语言模型 tokens 与语音合成字符数趋势，命中本地缓存不计费' }
 ]
 
-/** 技术规格：给专业用户的一张表 */
+/** 技术规格：给评估接入的团队核对 */
 const specs = [
-  { k: '语言模型接入', v: 'OpenAI 兼容协议（DeepSeek / 通义千问 / 豆包 / Kimi / 智谱）、OpenAI 官方 Responses、Anthropic（含 Kimi 编程端点）、自定义地址' },
-  { k: '语音合成接入', v: '火山引擎（豆包语音）、阿里云百炼、火山播客专用大模型（双人整期合成）' },
-  { k: '声音克隆', v: '10–30 秒干净人声；百炼复刻需要公网可访问的样本地址（界面内提供临时上传）' },
-  { k: '评论接入', v: '独立的平台连接器小软件，经本机 MCP（Bearer 令牌 + 端口）接入，默认端口 8102' },
-  { k: '输出与推流', v: '伴侣模式（本应用只出声，可自动路由到虚拟声卡）或直推 RTMP（FFmpeg 随包分发）' },
-  { k: '导出', v: '场次记录里整场导出 MP3 / WAV，可合并或分文件，响度归一' },
-  { k: '数据落盘', v: '项目在「文档 / YunCast Projects / <项目名>」，应用配置在 %APPDATA%\\YunCast；全都本机' },
-  { k: '运行环境', v: 'Windows 10+（当前发布 Windows 安装包）；源码可自行构建 macOS / Linux；推流场景建议 8GB 内存以上' },
-  { k: '许可与技术栈', v: 'MIT 许可 · Electron + React + TypeScript · 无服务端，除你自配的云 API 外不发数据' }
+  { k: '支持播报语种', v: '中文、泰语、越南语、印尼语、马来语、菲律宾语、英语、日语、韩语、西班牙语、葡萄牙语、法语、德语、俄语等 18 种语言（外语自动开启双语同屏对照）' },
+  { k: '语言模型接入', v: 'OpenAI 兼容协议（DeepSeek / 通义千问 / 豆包 / Kimi / 智谱）、OpenAI Responses、Anthropic Claude，以及 Ollama / vLLM 等自定义本地地址' },
+  { k: '语音合成接入', v: '阿里云百炼、火山引擎（含 Seed-TTS 2.0 与双人播客模型）、MiniMax（Speech 2.8 多语种）、Fish Audio（S2.1 Pro）、ElevenLabs（v3 / Flash v2.5）' },
+  { k: '声音复刻与风格 DNA', v: '支持上传 10–30 秒音频或直接拖入 MP4 / MOV 视频自动截取清晰人声段并降噪复刻，支持多模态提取说话风格 DNA' },
+  { k: '混音与实景声床', v: '主进程 48kHz 四轨混音（主讲 / 双人尾音交叠 / 轻附和 / 试听），内置展厅实景、带货暖场垫音与空气底声（人声开口自动 -13 dB 闪避）' },
+  { k: '声卡与推流输出', v: '伴侣模式支持多输出设备独立音量路由（耳机监听 + VB-CABLE 送直播伴侣 / OBS / TikTok Live Studio），或内置 FFmpeg 直推 RTMP' },
+  { k: '内录录屏与导出', v: '标题栏内置窗口录屏与截图（仅采本软件窗口画面并合入 160kbps AAC 内录混音直出 MP4）；支持整场导出响度归一 MP3 / WAV' },
+  { k: '开放自动化接口', v: '内置本机 HTTP MCP 服务与 CLI 工具，支持外部 AI 客户端直接驱动写稿、配音、开播、截图与录屏' },
+  { k: '数据存储与协议', v: '项目独立存于「文档 / YunCast Projects / <项目名>」，全局加密配置存于 %APPDATA%\\YunCast；MIT 开源协议，零遥测无服务端' }
 ]
 
-/** 常见做法 vs 用工作台：写得客观，不贬低别的做法 */
+/** 传统开播 vs 小云播客坊 */
 const compare = [
-  { scene: '开播前准备', manual: '手写话术、逐个试听、临时找配乐', app: '导演按项目里的场景写底稿，卡片流逐条过目，合成前先报要合多少段' },
-  { scene: '出声', manual: '真人一直守在麦前，或者放一段录好的音频循环', app: '按稿子顺序播，插话优先播完；真人想接手随时插播' },
-  { scene: '评论', manual: '边讲边瞄弹幕，回不过来就漏掉', app: '评论去重聚合后按批交给导演，它自己判断回一条还是回一批' },
-  { scene: '改稿', manual: '改完得重新录一遍', app: '边播边合模式下，改稿只影响还没播的段，已播的音频不动' },
-  { scene: '收尾', manual: '凭印象复盘，数据靠平台后台翻', app: '每场留档：逐条话术、评论、事件、观众画像与用量统计' }
+  { scene: '东南亚 / 跨境开播', manual: '高薪聘请外籍主播与双语助播，排班难、夜场贵，国内运营还听不懂主播现场有没有报错价', app: '中文填商品卡直出地道泰语/外语稿，全程中文副标题同屏对照，单场 API 成本仅几元钱' },
+  { scene: '现场改福利与答疑', manual: '临时找翻译沟通，等翻好买家早划走了', app: '运营在直播台底部直接敲中文回车，自动译成地道外语排入下一句播出' },
+  { scene: '开播前备稿配乐', manual: '手写长篇逐字稿、人工反复试音、到处找不抢人声的背景音乐', app: '五套实战风格包一键成稿配音，内置实景声床在人声开口时自动压低闪避' },
+  { scene: '中途改价格改词', manual: '整段录音推倒重录，容易漏改导致文音对不上', app: '工作台原地改字或让 AI 改写，仅重配改动的那一段，旧音频自动失效防播错' },
+  { scene: '复盘与二次分发', manual: '翻几小时直播回放找问题，切片还得重新剪辑调音', app: '每场话术、弹幕与用量自动归档，一键导出响度统一的整场 MP3/WAV 或窗口录屏' }
 ]
 
-/* GEO：可见 FAQ 与 FAQPage JSON-LD 保持一致，供搜索引擎与 AI 答案引擎引用 */
+/* GEO：可见 FAQ 与 FAQPage JSON-LD 保持一致 */
 const faqs = [
   {
-    q: '小云播客坊 YunCast 是什么？',
-    a: '一款桌面软件（Electron + React，MIT 开源），把一场直播需要的写稿、配音、播出、控场、互动、留档放在同一个工作台里。适合不会直播的商家、实体店，也适合做有声书与播客的人。'
+    q: '小云播客坊 YunCast 是什么？适合谁用？',
+    a: '一款免费开源（MIT）的 AI 直播与多语种带货桌面工作台。把资料管理、口播写稿、五家语音合成与复刻、双语滚屏播出、实景声床混音和弹幕互动整合在一个本地软件里。既适合国内实体店团购、品牌日播、双人播客制作，也非常适合东南亚（泰语、印尼语、越南语）及欧美跨境电商卖家低成本自建多语种直播间。'
   },
   {
-    q: '收费吗？运行成本大概多少？',
-    a: '软件本身免费且开源（MIT），没有账号也没有服务端。运行时需要自配语言模型与语音合成的 API Key，按服务商单价计费；用量在「统计 → 用量」里按项目归组查看。估算方法见使用文档的「费用与选型」。'
+    q: '不懂泰语、印尼语或英语，真能自己开跨境直播吗？',
+    a: '完全可以，这正是软件的核心设计场景。你在资料库只用中文填写商品卖点、价格与度数/尺码规则，在工作台把语言切到泰语或目标外语，AI 编剧就会生成地道外语口播稿，并在每一句外语下方附上精准中文对照。开播时你想临时加福利或回答买家提问，直接在直播台底部输入框敲中文回车，系统会自动译成外语排入下一句念出。'
   },
   {
-    q: '不会写直播稿能用吗？',
-    a: '可以。建好项目后直接点「生成底稿」，导演按项目里的场景逐段写；写的时候你可以插话改口径，拿不准它会先问你。'
+    q: '软件收费吗？播一场大概花多少钱？',
+    a: '软件本体永久免费且开源（MIT），不设账号、不抽佣、不卖算力包。你只需在「设置」里填入自己在云厂商申请的语言模型与语音合成 API Key。一套 15 分钟精品带货稿首次合成约消耗四千字符，开启「循环返场」后整晚重播都直接读取本地音频缓存不再计费，单场综合 API 成本通常只有几元人民币。'
   },
   {
-    q: '能克隆店家的声音吗？',
-    a: '能。在音色库上传 10–30 秒干净人声即可克隆，支持火山引擎、阿里云百炼；克隆出的音色绑定在指定接入与模型下，合成时用统一选择器挑选。百炼复刻需要公网可访问的样本地址，界面里有「上传样本并取地址」。'
+    q: '支持哪些语音合成服务商？能直接拿短视频克隆主播声音吗？',
+    a: '内置阿里云百炼、火山引擎（豆包语音 2.0）、MiniMax（Speech 2.8 多语种）、Fish Audio、ElevenLabs 五家服务商。在「声音库 → 主播声音」支持上传 10–30 秒干声，也支持直接拖入 MP4/MOV 视频自动截取最清晰的 18 秒人声段并做降噪提纯，一键复刻音色并提取说话风格 DNA。'
   },
   {
-    q: '支持哪些直播平台？',
-    a: '软件本身与平台无关：合成声音走虚拟声卡或直接推流进入任意直播软件（伴侣模式 / 直推 RTMP 两种走法），评论通过独立的平台连接器小软件接入，目前提供抖音的连接器。'
+    q: '怎么解决 AI 播报听起来像机器人、停顿生硬的问题？',
+    a: '软件从三层做了实景声学优化：一是写稿内置五套口语化直播风格包并支持生理气口与停顿胶囊，编译时自动拦截会导致声带失调的坏标签并锁定复刻音色声线基座；二是主进程采用 48kHz 四轨混音，支持微吸气起音与双人句尾 130ms 自然交叠；三是直播台内置门店展厅实景声床与暖场律动垫音，主播开口自动压低 -13 dB，彻底消除句间数字死寂。'
   },
   {
-    q: '直播听起来像真人吗？',
-    a: '声音来自你选的克隆音色或云端音色，本身是真人录音训练的模型；说话内容由语言模型按本场风格与稿子生成。口播质量取决于所选模型与你的底稿，建议先跑一两场校对口径。'
+    q: '怎么把声音送进抖音直播伴侣、TikTok Live Studio 或 OBS？',
+    a: '推荐使用伴侣模式：在「设置 → 推流」一键安装免费的 VB-CABLE 虚拟声卡，然后在直播台顶栏点「声卡」，同时勾选你的耳机（方便自己监听）与 CABLE Input，再把直播软件的麦克风输入选为 CABLE Output 即可，电脑其他软件的系统提示音不会串进直播间。软件也内置 FFmpeg 支持直接推流 RTMP。'
   },
   {
-    q: '一边播一边改稿，已播的音频会变吗？',
-    a: '不会。每次合成选定的声音会冻结进那一段产物，改稿只让还没播或文稿已变的段落重新合成；选「预合成」的场次开播前会过一道门禁，音频不齐不会静默开播。'
+    q: '数据安全吗？商品底价和克隆样本会不会上传到你们服务器？',
+    a: '我们没有任何后台服务器，也不收集遥测数据。每个直播项目就是你电脑硬盘上的一个独立文件夹（含 SQLite 数据库与全部音频），API Key 用本机密钥（AES-256-GCM）加密存在本地配置目录，网络请求只发往你自己配置的模型与语音服务商。'
   },
   {
-    q: '数据会上传到云端吗？',
-    a: '不会。除了调用你自己配置的 LLM / TTS 云 API，其余数据（项目、底稿、对话、音频、评论记录、用量）都存在本机：项目和音频在项目目录，应用配置在用户数据目录。软件没有服务端，也不收集遥测。'
-  },
-  {
-    q: '平台会不会判定成录播、违规？',
-    a: '判定规则在平台，不在软件。软件这边能保证的是：声音由模型实时合成而不是播录音、话术按你项目的设定生成、涉及价格必须查过资料口径。建议先用小号试播一场，把话术和承诺逐条审一遍。'
-  },
-  {
-    q: '需要什么配置的电脑？',
-    a: '当前发布 Windows 10 及以上的 x64 安装包；macOS / Linux 可以从源码自行构建。做推流时建议 8GB 内存以上；不推流、只做预制内容导出的话，普通办公本也够。'
-  },
-  {
-    q: '能在多个平台同时播吗？',
-    a: '软件与平台无关：它只负责出声，声音经虚拟声卡或推流进入你的直播软件，要同时推几个平台由那套软件决定。评论接入目前提供的是抖音连接器，其他平台需要对应连接器。'
+    q: '直播中途真人想临时插话接管怎么办？',
+    a: '在直播台开播状态下，直接按住键盘空格键（或点右下角「按住接管」），AI 播报会立即静音暂停并把通道让给你的真人麦克风；松开空格键后自动平滑恢复原来的播报队列。'
   }
 ]
 
-/** 跑马灯词带：能力关键词，滚动一遍不重复 */
+/** 跑马灯词带 */
 const marquee = [
-  '写稿',
-  '声音克隆',
-  '播放顺序只认稿子',
-  '评论去重',
-  '直播台',
-  '场次留档',
-  '用量统计',
-  '有声书导出',
-  '播客双人',
-  '导入外部音频',
-  '项目导入导出',
-  '虚拟声卡'
+  '18 语种跨境双语同屏',
+  '中文输入自动译外语插播',
+  '短视频抽轨降噪复刻',
+  '五大 TTS 服务商直连',
+  '直播间实景声床自动闪避',
+  '48kHz 四轨立体声混音',
+  '双人句尾 130ms 自然交叠',
+  '循环返场零重复计费',
+  '按住空格真人接管',
+  '多设备虚拟声卡路由',
+  '窗口内录混音直出 MP4',
+  'MCP 与 CLI 开放自动化'
 ]
 
 /* ---------- 动效：滚入 / 数字滚动 / 指示器 / 平滑滚动 ---------- */
@@ -621,8 +638,8 @@ onMounted(async () => {
   }
 })
 
-/* ---------- 三条主线的 tab 状态 ---------- */
-const track = ref('write')
+/* ---------- 四条主线的 tab 状态 ---------- */
+const track = ref('cross')
 
 onUnmounted(() => {
   document.getElementById('faq-jsonld')?.remove()
@@ -644,8 +661,8 @@ onUnmounted(() => {
         target="_blank"
         rel="noreferrer"
       >
-        <span class="notice-tag">v0.4.3</span>
-        <span class="notice-text">多主播逐个配音色 · 输出设备多选 · 收播即清场</span>
+        <span class="notice-tag">v0.5.0</span>
+        <span class="notice-text">写播双台分离 · 18 语种双语同屏与中文直译插播 · 五家语音复刻与实景声床</span>
         <span class="notice-arrow" v-html="ICONS.arrow" />
       </a>
       <div class="hero-inner">
@@ -661,26 +678,27 @@ onUnmounted(() => {
           </span>
         </h1>
         <p class="hero-sub reveal d1">
-          写稿、合成、播出、控场、互动，都在一个窗口里。
+          国内日常团购带货，或是泰语、印尼语、英语跨境专场：资料库填中文卖点，AI 生成自然口语稿并同屏双语对照，一人即可低成本开播控场。
         </p>
         <div class="hero-cta reveal d2">
           <a v-press class="btn primary" :href="withBase('/download')">
             下载安装包
             <span class="arw" v-html="ICONS.arrow" />
           </a>
-          <a v-press class="btn ghost" :href="withBase('/guide/quickstart')">使用文档</a>
+          <a v-press class="btn ghost" href="#demo">看泰语实播演示</a>
+          <a v-press class="btn quiet" :href="withBase('/guide/quickstart')">使用文档</a>
         </div>
 
         <div class="hero-shot">
           <div ref="shotEl" class="shot-frame">
             <div class="window">
-              <div class="window-bar"><i /><i /><i /><span class="window-url">小云播客坊 YunCast</span></div>
-              <img class="hero-video" :src="shotLive" alt="直播台" />
+              <div class="window-bar"><i /><i /><i /><span class="window-url">小云播客坊 YunCast · 跨境双语直播台</span></div>
+              <img class="hero-video" :src="shotLive" alt="小云播客坊直播台双语滚屏画面" />
             </div>
-            <!-- 细线标注：把界面上的三个位置直接指出来，比下面的说明文字更有用 -->
-            <span class="call call--left call-a"><em>卡片流</em><i /></span>
-            <span class="call call--left call-b"><em>吸底播放条</em><i /></span>
-            <span class="call call--right call-c"><i /><em>导演面板</em></span>
+            <!-- 细线标注：把界面上的三个核心位置直接指出来 -->
+            <span class="call call--left call-a"><em>双语滚屏提词</em><i /></span>
+            <span class="call call--left call-b"><em>中文直译插播与播控</em><i /></span>
+            <span class="call call--right call-c"><i /><em>直播导演控台</em></span>
           </div>
         </div>
       </div>
@@ -709,12 +727,12 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- ============ 三条主线：写稿 / 播出 / 互动 ============ -->
+    <!-- ============ 四条主线：跨境 / 写稿 / 播出 / 互动 ============ -->
     <section class="section tracks-section">
       <div class="inner">
-        <span class="eyebrow reveal"><i>01</i>三条主线</span>
-        <h2 class="display reveal">写稿 · 播出 · 互动，<span>三件事各有一套界面</span></h2>
-        <p class="lead reveal d1">点开看每条主线具体能做什么。</p>
+        <span class="eyebrow reveal"><i>01</i>核心场景</span>
+        <h2 class="display reveal">跨境双语 · 写稿复刻 · 实景播出 · <span>现场控场</span></h2>
+        <p class="lead reveal d1">点开切换四块核心能力，看每一块具体解决什么痛点。</p>
         <div ref="tabsEl" class="tabs reveal d2" role="tablist">
           <button
             v-for="t in tracks"
@@ -806,12 +824,12 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <!-- ============ 合成时机 ============ -->
+    <!-- ============ 收尾策略 ============ -->
     <section class="section">
       <div class="inner">
-        <span class="eyebrow reveal"><i>04</i>合成时机</span>
-        <h2 class="display reveal">什么时候合成，<span>开播前定一次</span></h2>
-        <p class="lead reveal d1">在开播配置的「合成」这一步选，选完按钮也跟着变。</p>
+        <span class="eyebrow reveal"><i>04</i>播出策略</span>
+        <h2 class="display reveal">三种播出收尾，<span>按场景省心控本</span></h2>
+        <p class="lead reveal d1">在直播台底部播放键旁一键切换，随时适配挂播轮播、长谈续写或成片录制。</p>
         <div class="modes">
           <article
             v-for="(m, i) in modes"
@@ -826,7 +844,7 @@ onUnmounted(() => {
               <span class="chip">{{ m.tag }}</span>
             </header>
             <dl>
-              <dt>合成</dt>
+              <dt>机制</dt>
               <dd>{{ m.synth }}</dd>
             </dl>
             <p class="fit">{{ m.fit }}</p>
@@ -835,18 +853,33 @@ onUnmounted(() => {
       </div>
     </section>
 
-
-    <!-- ============ 功能演示 ============ -->
-    <section id="demo" class="section video-section">
+    <!-- ============ 实机演示（双视频：泰语实播有声展示 + 纯点击功能全览） ============ -->
+    <section id="demo" class="section video-section alt">
       <div class="inner">
-        <span class="eyebrow reveal"><i>05</i>功能演示</span>
-        <h2 class="display reveal">一段<span>实机</span></h2>
-        <p class="lead reveal d1">19 秒，无声：直播台卡片流 → 自动响应 → 导演面板。</p>
+        <span class="eyebrow reveal"><i>05</i>实机演示</span>
+        <h2 class="display reveal">泰语卖眼镜<span>有声实播</span>，与从零建场<span>完整操作</span></h2>
+        <p class="lead reveal d1">
+          上方有声视频实录「泰语直播卖 6.8g 纯钛防雾眼镜」：打开声音可听曼谷女主播播报、暖场声床自动闪避，以及运营敲中文实时译成泰语插播；下方视频展示从空白项目录入中文资料到生成双语稿的完整点击过程。
+        </p>
         <div class="video-wrap reveal d2">
           <video
             class="video-player"
-            src="/demo-feature.mp4"
+            src="/demo-thai-live.mp4"
             poster="/demo-poster.jpg"
+            controls
+            playsinline
+            preload="metadata"
+          />
+        </div>
+        <ul class="video-notes reveal d3">
+          <li><strong>效果实录（带内录原声，点击播放听泰语带货）：</strong>工作台试听双语首段 → 直播台开启「轻快带货暖场垫音」正式开播 → 底部敲中文「观众问 500 度能配吗？回他加 199 泰铢升超薄片」自动译为泰语排入下一句播出。</li>
+        </ul>
+
+        <div class="video-wrap reveal d3" style="margin-top: 36px;">
+          <video
+            class="video-player"
+            src="/demo-feature.mp4"
+            poster="/demo-feature.jpg"
             controls
             muted
             loop
@@ -854,6 +887,9 @@ onUnmounted(() => {
             preload="metadata"
           />
         </div>
+        <ul class="video-notes reveal d4">
+          <li><strong>产品界面全览（22 秒点击实录）：</strong>资料库核对中文纯钛眼镜参数卡 → 声音库浏览五家语音服务商与音色复刻弹窗 → 工作台切换「双语对照 / 播报原文 / 仅中文」三态 → 场次记录归档与数据用量看板。</li>
+        </ul>
       </div>
     </section>
 

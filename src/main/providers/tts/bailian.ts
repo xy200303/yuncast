@@ -91,23 +91,23 @@ const QWEN3_INSTRUCT_PARAMS: ParamSpec[] = [
 
 const models: TtsModelSpec[] = [
   {
-    id: 'qwen3-tts-instruct-flash',
-    label: 'Qwen3-TTS Instruct Flash',
-    note: '无需业务空间 ID；指令控制专属版（input.instructions + optimize_instructions），表现力最佳',
-    kind: 'tts',
-    streaming: true,
-    instruction: true,
-    params: QWEN3_INSTRUCT_PARAMS,
-    voices: qwen3TtsFlashVoices
-  },
-  {
     id: 'qwen3-tts-flash',
     label: 'Qwen3-TTS Flash',
-    note: '无需业务空间 ID；轻量低延迟多语种基础版（不支持自然语言指令，需指令控制请选 Instruct 版）',
+    note: '无需业务空间 ID，全工作空间通用；轻量低延迟多语种默认主力版',
     kind: 'tts',
     streaming: true,
     instruction: false,
     params: [QWEN3_LANGUAGE_PARAM],
+    voices: qwen3TtsFlashVoices
+  },
+  {
+    id: 'qwen3-tts-instruct-flash',
+    label: 'Qwen3-TTS Instruct Flash',
+    note: '指令控制增强版（子业务空间需先在百炼控制台授权该模型，未授权时自动回退至 Qwen3-TTS Flash）',
+    kind: 'tts',
+    streaming: true,
+    instruction: true,
+    params: QWEN3_INSTRUCT_PARAMS,
     voices: qwen3TtsFlashVoices
   },
   {

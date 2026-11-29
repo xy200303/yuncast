@@ -60,6 +60,7 @@ import {
   asNumber,
   clampInstruction,
   fetchRemoteVoicesAdapter,
+  isVolcano3Model,
   sanitizeAcousticInstruction,
   synthesizeBailianAdapter,
   synthesizeBailianStreamAdapter,
@@ -75,6 +76,47 @@ import {
 } from './ttsAdapters'
 
 export { clampInstruction, type TtsRoute }
+
+const SESSION_LANG_TO_VOLCANO3_CODE: Record<string, string> = {
+  chinese: 'zh',
+  中文: 'zh',
+  cantonese: 'yue',
+  粤语: 'yue',
+  english: 'en',
+  英语: 'en',
+  thai: 'th',
+  泰语: 'th',
+  vietnamese: 'vi',
+  越南语: 'vi',
+  indonesian: 'id',
+  印尼语: 'id',
+  malay: 'ms',
+  马来语: 'ms',
+  filipino: 'tl',
+  tagalog: 'tl',
+  菲律宾语: 'tl',
+  japanese: 'ja',
+  日语: 'ja',
+  korean: 'ko',
+  韩语: 'ko',
+  spanish: 'es',
+  西班牙语: 'es',
+  portuguese: 'pt-BR',
+  葡萄牙语: 'pt-BR',
+  french: 'fr',
+  法语: 'fr',
+  german: 'de',
+  德语: 'de',
+  russian: 'ru',
+  俄语: 'ru',
+  arabic: 'ar',
+  阿拉伯语: 'ar'
+}
+
+function volcano3LangCodeOf(raw: string): string {
+  const key = raw.trim().toLowerCase()
+  return SESSION_LANG_TO_VOLCANO3_CODE[key] ?? ''
+}
 
 /** 一次合成的演法（agent 的 delivery/rate/pitch 下沉到这）：覆盖接入静态默认，参与缓存键 */
 export interface SynthPerformance {
@@ -391,12 +433,23 @@ export class TtsService {
     let params = route.params
     const declares = (key: string) => route.model.params?.some((p) => p.key === key) ?? false
     // 1. 本场级合成高级参数（第 ② 步配音「高级参数」）：仅透传当前模型声明的参数键
-    const sessionParams = programId ? this.storage.sessionConfigLatest(programId)?.ttsParams : undefined
+    const latestSession = programId ? this.storage.sessionConfigLatest(programId) : undefined
+    const sessionParams = latestSession?.ttsParams
     if (sessionParams && typeof sessionParams === 'object') {
       for (const [key, value] of Object.entries(sessionParams)) {
         if (value === '' || value === undefined || value === null) continue
         if (declares(key)) params = { ...params, [key]: value }
       }
+    }
+    // 火山 3.0 官方建议显式指定 language_code：当参数保持 auto 时自动跟随本场节目目标语种
+    if (
+      route.provider === 'volcano' &&
+      isVolcano3Model(route.modelId) &&
+      String(params.language_code ?? 'auto') === 'auto' &&
+      latestSession?.language
+    ) {
+      const mapped = volcano3LangCodeOf(latestSession.language)
+      if (mapped) params = { ...params, language_code: mapped }
     }
     // 2. 单段/本次调用级高级参数覆盖
     if (perf?.ttsParams && typeof perf.ttsParams === 'object') {
@@ -493,7 +546,9 @@ export class TtsService {
    */
   private markupFor(route: TtsRoute, text: string): string {
     let target: SpeechCompileTarget = 'plain'
-    if (
+    if (route.provider === 'volcano' && isVolcano3Model(route.modelId)) {
+      target = 'volcano-v3'
+    } else if (
       route.provider === 'volcano' &&
       route.modelId === 'seed-icl-2.0' &&
       String(route.params.model ?? '') === 'seed-tts-2.0-expressive'

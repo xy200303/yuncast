@@ -107,9 +107,19 @@ export function UnifiedVoicePicker({
     }
     const ref = parseManualVoice(id)
     if (ref && scope.some((item) => item.id === ref.connectionId)) {
+      const conn = scope.find((item) => item.id === ref.connectionId)
+      const refSpec = specOf(conn, ref.modelId)
+      const isKnownStatic = Boolean(
+        refSpec?.voices.some((group) => group.voices.some((voice) => voice.id === ref.voice))
+      )
       const remoteList = remoteVoicesByConn[ref.connectionId] ?? []
       const isKnownRemote = remoteList.some((v) => v.id === ref.voice)
-      return { connId: ref.connectionId, mdlId: ref.modelId, manual: !isKnownRemote, draft: ref.voice }
+      return {
+        connId: ref.connectionId,
+        mdlId: ref.modelId,
+        manual: !(isKnownStatic || isKnownRemote),
+        draft: ref.voice
+      }
     }
     for (const connection of scope) {
       for (const modelId of connection.usableModels) {
@@ -229,6 +239,25 @@ export function UnifiedVoicePicker({
   }
 
   const changeModel = (id: string): void => {
+    const nextSpec = specOf(connection, id)
+    const prevRaw = parseManualVoice(sourceId)?.voice ?? (!cloneVoices.some((v) => v.voiceType === sourceId) ? sourceId : '')
+    const canKeepStatic =
+      Boolean(prevRaw) &&
+      !sel.manual &&
+      Boolean(nextSpec?.voices.some((g) => g.voices.some((v) => v.id === prevRaw)))
+    const canKeepRemote =
+      Boolean(prevRaw) &&
+      !sel.manual &&
+      remoteVoices.some((v) => v.id === prevRaw)
+
+    if ((canKeepStatic || canKeepRemote) && connection && prevRaw) {
+      const nextComposite = formatManualVoice({ connectionId: connection.id, modelId: id, voice: prevRaw })
+      setLocalPick({ base: nextComposite, sel: { connId: connection.id, mdlId: id, manual: false, draft: '' } })
+      onPick(nextComposite)
+      onModelChange?.(id, connection.id)
+      return
+    }
+
     setLocalPick({ base: sourceId, sel: { ...sel, mdlId: id, manual: false, draft: '' } })
     onPick('')
     if (connection) onModelChange?.(id, connection.id)
@@ -265,7 +294,16 @@ export function UnifiedVoicePicker({
     if (next && connection) onModelChange?.(modelId, connection.id)
   }
 
-  const voiceValue = sel.manual ? MANUAL_VALUE : sourceId
+  const isLegacyBareStatic =
+    Boolean(sourceId) &&
+    !parseManualVoice(sourceId) &&
+    !cloneVoices.some((v) => v.voiceType === sourceId) &&
+    Boolean(spec?.voices.some((g) => g.voices.some((v) => v.id === sourceId)))
+  const voiceValue = sel.manual
+    ? MANUAL_VALUE
+    : isLegacyBareStatic && connection && modelId
+      ? formatManualVoice({ connectionId: connection.id, modelId, voice: sourceId })
+      : sourceId
   const manualText = typed.id === sourceId ? typed.text : sel.draft
 
   return (
@@ -363,11 +401,17 @@ export function UnifiedVoicePicker({
                   group.voices.length > 0 && (
                     <SelectGroup key={group.label}>
                       <SelectLabel>{group.label}</SelectLabel>
-                      {group.voices.map((voice) => (
-                        <SelectItem key={voice.id} value={voice.id}>
-                          {voice.name}
-                        </SelectItem>
-                      ))}
+                      {group.voices.map((voice) => {
+                        const composite =
+                          connection && modelId
+                            ? formatManualVoice({ connectionId: connection.id, modelId, voice: voice.id })
+                            : voice.id
+                        return (
+                          <SelectItem key={composite} value={composite}>
+                            {voice.name}
+                          </SelectItem>
+                        )
+                      })}
                     </SelectGroup>
                   )
               )}

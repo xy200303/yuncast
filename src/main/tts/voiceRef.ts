@@ -67,7 +67,18 @@ export function voiceDisplayName(storage: StorageService, input: string | null |
     }
   }
   const manual = raw.split('::')
-  if (manual.length === 3) return manual[2]
+  if (manual.length === 3) {
+    const sub = manual[2]
+    for (const provider of providers) {
+      for (const model of provider.models) {
+        for (const group of model.voices ?? []) {
+          const hitVoice = group.voices.find((voice) => voice.id === sub || voice.name === sub)
+          if (hitVoice) return hitVoice.name
+        }
+      }
+    }
+    return sub
+  }
   return raw
 }
 

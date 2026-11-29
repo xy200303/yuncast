@@ -109,6 +109,8 @@ export function voiceDisplayName(
     if (innerClone) return innerClone.name
     const remoteName = lookupRemoteVoiceName(manual.connectionId, manual.voice)
     if (remoteName) return remoteName
+    const catName = catalogVoiceName(flattenModelCatalog(manifests), manual.voice)
+    if (catName !== manual.voice) return catName
     return `手动 ID · ${manual.voice.length > 12 ? `${manual.voice.slice(0, 12)}…` : manual.voice}`
   }
   return catalogVoiceName(flattenModelCatalog(manifests), id)

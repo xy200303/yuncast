@@ -22,7 +22,11 @@ import { AudioPipeline } from '../src/main/audio/AudioPipeline'
 import { formatOralityHint, lintOralRealism } from '../src/main/agent/oralityLinter'
 import { inspectCloneSample } from '../src/main/audio/sampleAudio'
 import { buildPolishFilter, polishTtsAudio } from '../src/main/audio/voicePolish'
-import { sanitizeAcousticInstruction } from '../src/main/tts/ttsAdapters'
+import { buildVolcano3Payload, isVolcano3Model, sanitizeAcousticInstruction } from '../src/main/tts/ttsAdapters'
+import { listTtsProviders } from '../src/main/providers/registry'
+import { volcanoTtsProvider } from '../src/main/providers/tts/volcano'
+import { voiceDisplayName } from '../src/main/tts/voiceRef'
+import { voiceDisplayName as rendererVoiceDisplayName } from '../src/renderer/src/lib/voice'
 import { getFfmpegPath } from '../src/main/live/stream/ffmpeg/bin'
 
 let passed = 0
@@ -80,6 +84,73 @@ async function main(): Promise<void> {
     const ssml = compileSpeechMarkup(src, 'elevenlabs-ssml')
     assert.ok(v3.includes('[pause]') && v3.includes('[chuckles]'), `v3 输出异常：${v3}`)
     assert.ok(ssml.includes('<break time="0.8s" />'), `ssml 输出异常：${ssml}`)
+  })
+
+  await test('火山 Seed-TTS 3.0（volcano-v3）与复合音色解析：行内标签去重、3.0 协议载荷与目录音色名还原', () => {
+    assert.equal(isVolcano3Model('doubao-seed-tts-3.0'), true)
+    assert.equal(isVolcano3Model('seed-icl-3.0'), true)
+    assert.equal(isVolcano3Model('seed-tts-2.0'), false)
+
+    const v3Src =
+      '<fx>笑声</fx>哈哈哈今天这副纯钛眼镜太轻了<pause>600</pause><cot text=压低声音>戴一整天都不压鼻梁</cot><cot text=热情兴奋>喜欢的赶紧拍</cot>'
+    const v3Out = compileSpeechMarkup(v3Src, 'volcano-v3')
+    assert.ok(v3Out.includes('[laughs]'), `缺少 [laughs]：${v3Out}`)
+    assert.ok(!v3Out.includes('哈哈哈'), `未剥除紧邻重复拟声词：${v3Out}`)
+    assert.ok(!v3Out.includes('[whispering]'), `非 ASMR 不应切入清音 [whispering]：${v3Out}`)
+    assert.ok(v3Out.includes('[excited] 喜欢的赶紧拍'), `段尾情绪标签未编译：${v3Out}`)
+
+    const v3Spec = volcanoTtsProvider.models.find((m) => m.id === 'seed-icl-3.0')!
+    const payload = buildVolcano3Payload(
+      v3Out,
+      {
+        provider: 'volcano',
+        connection: {
+          id: 'tts-vol3',
+          providerId: 'volcano',
+          name: '火山',
+          params: { apiKey: 'k' },
+          models: [{ id: 'seed-icl-3.0', params: {} }],
+          realtime: true,
+          createdAt: 1,
+          updatedAt: 1
+        },
+        modelId: 'seed-icl-3.0',
+        model: v3Spec,
+        voice: 'anchor12345678',
+        isClone: true,
+        params: {
+          language_code: 'th',
+          rate: 1.08,
+          volume: 1.0,
+          pitch: 1,
+          instruction: '干练自然',
+          similarity_boost: 'true',
+          dialect_boost: 'false',
+          bit_rate: '160000'
+        }
+      },
+      { format: 'ogg_opus', sampleRate: 24000, sectionId: 'sec-001' }
+    )
+    assert.equal(payload.model_id, 'doubao-seed-tts-3.0')
+    assert.equal(payload.language_code, 'th')
+    assert.equal(payload.session_id, 'sec-001')
+    const outFmt = payload.output_format as Record<string, unknown>
+    assert.equal(outFmt.format, 'ogg_opus')
+    assert.equal(outFmt.sample_rate, 48000, 'ogg_opus 必须固定 48000Hz')
+    const vs = payload.voice_settings as Record<string, unknown>
+    assert.equal(vs.similarity_boost, true)
+    assert.deepEqual(vs.instructions, ['干练自然'])
+
+    const mockStorage = { listVoices: () => [] } as never
+    assert.equal(voiceDisplayName(mockStorage, 'tts-abc::qwen3-tts-flash::Serena'), '苏瑶')
+    assert.equal(
+      voiceDisplayName(mockStorage, 'tts-vol::doubao-seed-tts-3.0::multi_female_tuanzi_v3_uranus_bigtts'),
+      '团子 3.0'
+    )
+    assert.equal(
+      rendererVoiceDisplayName([], listTtsProviders(), 'tts-abc::qwen3-tts-flash::Serena'),
+      '苏瑶'
+    )
   })
 
   await test('口语归一 speechText：65团100、单位与书面分号/冒号软化', () => {

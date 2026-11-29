@@ -95,15 +95,14 @@ const tracks = [
 /** 更新日志：只写仓库里查得到的事实（与 CHANGELOG.md 对齐） */
 const changelog = [
   {
-    v: 'v0.5.0',
+    v: 'v0.5.1',
     when: '最新',
     items: [
-      '工作台与直播台双页分离：连续文档流写稿配音 + 音乐播放器式双语提词直播台，AI 编剧与直播导演双会话隔离',
-      '补齐五大语音服务商：阿里云百炼、火山引擎、MiniMax、Fish Audio、ElevenLabs 全部支持本地声音复刻与真流式合成',
-      '视频直接复刻与风格 DNA：支持拖入 MP4/MOV 自动截取 18 秒人声窗并降噪提纯，支持一键提取参考音频说话风格 DNA',
-      '直播间实景声床与四轨混音：内置展厅实景、暖场律动、室内空气三套无缝声床（开口自动 -13dB 闪避），支持双人句尾交叠抢话',
-      '真人直播声学保护：锁定复刻音色原生声线基座，拦截会导致中文失调的未闭合耳语标签，重做五套商业直播风格预设',
-      '恢复标题栏快捷录屏与截图：仅采集本应用窗口画面并合入主进程 48kHz 内录混音导出 MP4；主进程完成零循环依赖领域重构'
+      '接入火山引擎 Seed-TTS 3.0 与声音复刻 3.0：内置 59 款 3.0 预置音色与 10–60s 样本复刻，支持 100+ 语种与方言跨语种合成、表达指令及行内情感标签',
+      '修复三段音色选择器丢失所选模型的问题：选系统目录音色时完整绑定「接入 + 模型 + 音色」，避免多模型共用音色在实际合成时串到首个模型报 404',
+      '百炼子业务空间容错：调用 Qwen3-TTS Instruct Flash 遇子业务空间未授权 404 时自动回退至 Qwen3-TTS Flash',
+      '工作台与直播台双页分离：连续文档流写稿配音 + 音乐播放器式 18 语种双语提词直播台，AI 编剧与直播导演双会话隔离',
+      '补齐五大语音服务商与直播间实景声床：百炼、火山、MiniMax、Fish Audio、ElevenLabs 全部支持本地短视频复刻与 48kHz 四轨混音'
     ]
   },
   {
@@ -254,7 +253,7 @@ const showcase = [
 const specs = [
   { k: '支持播报语种', v: '中文、泰语、越南语、印尼语、马来语、菲律宾语、英语、日语、韩语、西班牙语、葡萄牙语、法语、德语、俄语等 18 种语言（外语自动开启双语同屏对照）' },
   { k: '语言模型接入', v: 'OpenAI 兼容协议（DeepSeek / 通义千问 / 豆包 / Kimi / 智谱）、OpenAI Responses、Anthropic Claude，以及 Ollama / vLLM 等自定义本地地址' },
-  { k: '语音合成接入', v: '阿里云百炼、火山引擎（含 Seed-TTS 2.0 与双人播客模型）、MiniMax（Speech 2.8 多语种）、Fish Audio（S2.1 Pro）、ElevenLabs（v3 / Flash v2.5）' },
+  { k: '语音合成接入', v: '阿里云百炼、火山引擎（Seed-TTS 3.0 / 2.0 与声音复刻 3.0 / 2.0）、MiniMax（Speech 2.8 多语种）、Fish Audio（S2.1 Pro）、ElevenLabs（v3 / Flash v2.5）' },
   { k: '声音复刻与风格 DNA', v: '支持上传 10–30 秒音频或直接拖入 MP4 / MOV 视频自动截取清晰人声段并降噪复刻，支持多模态提取说话风格 DNA' },
   { k: '混音与实景声床', v: '主进程 48kHz 四轨混音（主讲 / 双人尾音交叠 / 轻附和 / 试听），内置展厅实景、带货暖场垫音与空气底声（人声开口自动 -13 dB 闪避）' },
   { k: '声卡与推流输出', v: '伴侣模式支持多输出设备独立音量路由（耳机监听 + VB-CABLE 送直播伴侣 / OBS / TikTok Live Studio），或内置 FFmpeg 直推 RTMP' },
@@ -661,7 +660,7 @@ onUnmounted(() => {
         target="_blank"
         rel="noreferrer"
       >
-        <span class="notice-tag">v0.5.0</span>
+        <span class="notice-tag">v0.5.1</span>
         <span class="notice-text">写播双台分离 · 18 语种双语同屏与中文直译插播 · 五家语音复刻与实景声床</span>
         <span class="notice-arrow" v-html="ICONS.arrow" />
       </a>

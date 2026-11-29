@@ -1019,9 +1019,14 @@ function NewVoiceDialog({
       .finally(() => setBusy(false))
   }
 
+  const selectedTarget = cloneTargets.find((entry) => entry.model.id === model) ?? cloneTargets[0]
+  const supportsCloneInstruction = Boolean(selectedTarget?.model.instruction)
+
   const sampleRuleTip =
     provider === 'volcano'
-      ? '火山引擎要求 14–30 秒清晰单声道人声（无背景音乐）。提交后异步训练，首次正式合成转正计费（¥130/音色），7 天未正式调用会清理。'
+      ? model === 'seed-icl-3.0'
+        ? '火山声音复刻 3.0 要求 10–60 秒清晰人声（≤10MB，无背景音乐），复刻后支持 100+ 语种跨语种合成与情感标签。首次正式合成激活计费，请先确认试听效果。'
+        : '火山声音复刻 2.0 要求 14–30 秒清晰单声道人声（无背景音乐）。提交后异步训练，首次正式合成转正计费（¥130/音色），7 天未正式调用会清理。'
       : provider === 'minimax'
         ? 'MiniMax 支持本地样本直传、秒级同步复刻（10 秒–5 分钟清晰人声）。创建免费，首次合成时按官方标准扣 ¥9.9/音色，7 天未使用会自动清理。'
         : provider === 'fish'
@@ -1115,7 +1120,7 @@ function NewVoiceDialog({
           )}
 
           {/* 2. 音色名称 + 风格指令 */}
-          <div className={cn('grid gap-3', provider === 'bailian' ? 'grid-cols-2' : 'grid-cols-1')}>
+          <div className={cn('grid gap-3', supportsCloneInstruction ? 'grid-cols-2' : 'grid-cols-1')}>
             <div className="space-y-1.5">
               <Label className="text-xs font-medium text-foreground/80">音色名称</Label>
               <Input
@@ -1126,7 +1131,7 @@ function NewVoiceDialog({
               />
             </div>
 
-            {provider === 'bailian' && (
+            {supportsCloneInstruction && (
               <div className="space-y-1.5">
                 <div className="flex items-center gap-1">
                   <Label className="text-xs font-medium text-foreground/80">默认风格（选填）</Label>
@@ -1151,7 +1156,11 @@ function NewVoiceDialog({
                 <VoiceHelpTip text={sampleRuleTip} />
               </div>
               <span className="text-[11px] text-muted-foreground">
-                {provider === 'volcano' ? '建议 14–30 秒清晰人声' : '建议 10–20 秒无背景音人声'}
+                {provider === 'volcano'
+                  ? model === 'seed-icl-3.0'
+                    ? '建议 10–60 秒清晰人声'
+                    : '建议 14–30 秒清晰人声'
+                  : '建议 10–20 秒无背景音人声'}
               </span>
             </div>
 

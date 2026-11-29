@@ -23,6 +23,7 @@ export type SpeechSegment =
   | { kind: 'pause'; ms: number }
 
 export type SpeechCompileTarget =
+  | 'volcano-v3'
   | 'volcano-cot'
   | 'bailian-brackets'
   | 'minimax'
@@ -32,6 +33,7 @@ export type SpeechCompileTarget =
   | 'plain'
 
 interface FxDialect {
+  volcano3: string
   bailian: string
   minimax: string
   fish: string
@@ -41,34 +43,48 @@ interface FxDialect {
 }
 
 const FX_TABLE: Record<string, FxDialect> = {
-  笑声: { bailian: 'laughing', minimax: '(laughs)', fish: '[laugh]', elevenlabs: '[laughs]', word: '哈哈', style: '开怀地笑出声' },
-  大笑: { bailian: 'laughing', minimax: '(laughs)', fish: '[laugh]', elevenlabs: '[laughs]', word: '哈哈', style: '开怀大笑' },
-  laugh: { bailian: 'laughing', minimax: '(laughs)', fish: '[laugh]', elevenlabs: '[laughs]', word: '哈哈', style: '开怀地笑出声' },
-  咯咯笑: { bailian: 'giggles', minimax: '(chuckle)', fish: '[chuckle]', elevenlabs: '[chuckles]', word: '呵呵', style: '咯咯地轻笑' },
-  轻笑: { bailian: 'giggles', minimax: '(chuckle)', fish: '[chuckle]', elevenlabs: '[chuckles]', word: '呵呵', style: '轻轻笑了一声' },
-  giggle: { bailian: 'giggles', minimax: '(chuckle)', fish: '[chuckle]', elevenlabs: '[chuckles]', word: '呵呵', style: '咯咯地轻笑' },
-  叹息: { bailian: 'sighing', minimax: '(sighs)', fish: '[sigh]', elevenlabs: '[sighs]', word: '唉', style: '无奈地叹一口气' },
-  叹气: { bailian: 'sighing', minimax: '(sighs)', fish: '[sigh]', elevenlabs: '[sighs]', word: '唉', style: '无奈地叹一口气' },
-  sigh: { bailian: 'sighing', minimax: '(sighs)', fish: '[sigh]', elevenlabs: '[sighs]', word: '唉', style: '无奈地叹一口气' },
-  倒吸气: { bailian: 'gasp', minimax: '(gasps)', fish: '[gasp]', elevenlabs: '[gasps]', word: '嘶', style: '惊讶地倒吸一口气' },
-  gasp: { bailian: 'gasp', minimax: '(gasps)', fish: '[gasp]', elevenlabs: '[gasps]', word: '嘶', style: '惊讶地倒吸一口气' },
-  换气: { bailian: 'breath', minimax: '(breath)', fish: '[breath]', elevenlabs: '[exhales]', word: '', style: '轻轻换一口气' },
-  吸气: { bailian: 'breath', minimax: '(breath)', fish: '[breath]', elevenlabs: '[inhales]', word: '', style: '轻轻吸一口气' },
-  呼气: { bailian: 'sighing', minimax: '(exhale)', fish: '[sigh]', elevenlabs: '[exhales]', word: '', style: '轻轻吐出一口气' },
-  breath: { bailian: 'breath', minimax: '(breath)', fish: '[breath]', elevenlabs: '[exhales]', word: '', style: '轻轻换一口气' },
-  清嗓: { bailian: 'clears throat', minimax: '(clear-throat)', fish: '[clearing throat]', elevenlabs: '[clears throat]', word: '咳嗯', style: '轻轻清一下嗓子' },
-  'clear throat': { bailian: 'clears throat', minimax: '(clear-throat)', fish: '[clearing throat]', elevenlabs: '[clears throat]', word: '咳嗯', style: '轻轻清一下嗓子' },
-  咳嗽: { bailian: 'cough', minimax: '(coughs)', fish: '[cough]', elevenlabs: '[coughs]', word: '咳咳', style: '轻咳一声' },
-  cough: { bailian: 'cough', minimax: '(coughs)', fish: '[cough]', elevenlabs: '[coughs]', word: '咳咳', style: '轻咳一声' },
-  哼声: { bailian: 'snorts', minimax: '(snorts)', fish: '[snort]', elevenlabs: '[snorts]', word: '哼', style: '哭笑不得地轻哼一声' },
-  嗤笑: { bailian: 'snorts', minimax: '(snorts)', fish: '[snort]', elevenlabs: '[snorts]', word: '噗', style: '忍不住噗嗤轻笑一声' },
-  snort: { bailian: 'snorts', minimax: '(snorts)', fish: '[snort]', elevenlabs: '[snorts]', word: '哼', style: '轻哼一声' },
-  咂嘴: { bailian: '', minimax: '(lip-smacking)', fish: '[tsk]', elevenlabs: '[tutting]', word: '啧', style: '无奈地啧了一声' },
-  啧声: { bailian: '', minimax: '(lip-smacking)', fish: '[tsk]', elevenlabs: '[tutting]', word: '啧', style: '嫌弃又无奈地啧了一声' },
-  吸鼻子: { bailian: '', minimax: '(sniffs)', fish: '[sniffle]', elevenlabs: '[sniffs]', word: '', style: '轻轻吸了下鼻子' },
-  沉吟: { bailian: '', minimax: '(humming)', fish: '[hmm]', elevenlabs: '[hmms]', word: '嗯', style: '若有所思地轻哼沉吟' },
-  犹豫: { bailian: '', minimax: '(emm)', fish: '[hesitates]', elevenlabs: '[hesitates]', word: '呃', style: '边想边找词地停顿一下' }
+  笑声: { volcano3: '[laughs]', bailian: 'laughing', minimax: '(laughs)', fish: '[laugh]', elevenlabs: '[laughs]', word: '哈哈', style: '开怀地笑出声' },
+  大笑: { volcano3: '[laughs]', bailian: 'laughing', minimax: '(laughs)', fish: '[laugh]', elevenlabs: '[laughs]', word: '哈哈', style: '开怀大笑' },
+  laugh: { volcano3: '[laughs]', bailian: 'laughing', minimax: '(laughs)', fish: '[laugh]', elevenlabs: '[laughs]', word: '哈哈', style: '开怀地笑出声' },
+  咯咯笑: { volcano3: '[giggles]', bailian: 'giggles', minimax: '(chuckle)', fish: '[chuckle]', elevenlabs: '[chuckles]', word: '呵呵', style: '咯咯地轻笑' },
+  轻笑: { volcano3: '[chuckles]', bailian: 'giggles', minimax: '(chuckle)', fish: '[chuckle]', elevenlabs: '[chuckles]', word: '呵呵', style: '轻轻笑了一声' },
+  giggle: { volcano3: '[giggles]', bailian: 'giggles', minimax: '(chuckle)', fish: '[chuckle]', elevenlabs: '[chuckles]', word: '呵呵', style: '咯咯地轻笑' },
+  叹息: { volcano3: '[sighs]', bailian: 'sighing', minimax: '(sighs)', fish: '[sigh]', elevenlabs: '[sighs]', word: '唉', style: '无奈地叹一口气' },
+  叹气: { volcano3: '[sighs]', bailian: 'sighing', minimax: '(sighs)', fish: '[sigh]', elevenlabs: '[sighs]', word: '唉', style: '无奈地叹一口气' },
+  sigh: { volcano3: '[sighs]', bailian: 'sighing', minimax: '(sighs)', fish: '[sigh]', elevenlabs: '[sighs]', word: '唉', style: '无奈地叹一口气' },
+  倒吸气: { volcano3: '[gasps]', bailian: 'gasp', minimax: '(gasps)', fish: '[gasp]', elevenlabs: '[gasps]', word: '嘶', style: '惊讶地倒吸一口气' },
+  gasp: { volcano3: '[gasps]', bailian: 'gasp', minimax: '(gasps)', fish: '[gasp]', elevenlabs: '[gasps]', word: '嘶', style: '惊讶地倒吸一口气' },
+  换气: { volcano3: '[exhales]', bailian: 'breath', minimax: '(breath)', fish: '[breath]', elevenlabs: '[exhales]', word: '', style: '轻轻换一口气' },
+  吸气: { volcano3: '[inhales]', bailian: 'breath', minimax: '(breath)', fish: '[breath]', elevenlabs: '[inhales]', word: '', style: '轻轻吸一口气' },
+  呼气: { volcano3: '[exhales]', bailian: 'sighing', minimax: '(exhale)', fish: '[sigh]', elevenlabs: '[exhales]', word: '', style: '轻轻吐出一口气' },
+  breath: { volcano3: '[exhales]', bailian: 'breath', minimax: '(breath)', fish: '[breath]', elevenlabs: '[exhales]', word: '', style: '轻轻换一口气' },
+  清嗓: { volcano3: '[clears throat]', bailian: 'clears throat', minimax: '(clear-throat)', fish: '[clearing throat]', elevenlabs: '[clears throat]', word: '咳嗯', style: '轻轻清一下嗓子' },
+  'clear throat': { volcano3: '[clears throat]', bailian: 'clears throat', minimax: '(clear-throat)', fish: '[clearing throat]', elevenlabs: '[clears throat]', word: '咳嗯', style: '轻轻清一下嗓子' },
+  咳嗽: { volcano3: '[coughs]', bailian: 'cough', minimax: '(coughs)', fish: '[cough]', elevenlabs: '[coughs]', word: '咳咳', style: '轻咳一声' },
+  cough: { volcano3: '[coughs]', bailian: 'cough', minimax: '(coughs)', fish: '[cough]', elevenlabs: '[coughs]', word: '咳咳', style: '轻咳一声' },
+  哼声: { volcano3: '[grunts]', bailian: 'snorts', minimax: '(snorts)', fish: '[snort]', elevenlabs: '[snorts]', word: '哼', style: '哭笑不得地轻哼一声' },
+  嗤笑: { volcano3: '[scoffs]', bailian: 'snorts', minimax: '(snorts)', fish: '[snort]', elevenlabs: '[snorts]', word: '噗', style: '忍不住噗嗤轻笑一声' },
+  snort: { volcano3: '[grunts]', bailian: 'snorts', minimax: '(snorts)', fish: '[snort]', elevenlabs: '[snorts]', word: '哼', style: '轻哼一声' },
+  咂嘴: { volcano3: '[smacks lips]', bailian: '', minimax: '(lip-smacking)', fish: '[tsk]', elevenlabs: '[tutting]', word: '啧', style: '无奈地啧了一声' },
+  啧声: { volcano3: '[clicks tongue]', bailian: '', minimax: '(lip-smacking)', fish: '[tsk]', elevenlabs: '[tutting]', word: '啧', style: '嫌弃又无奈地啧了一声' },
+  吸鼻子: { volcano3: '[sniffs]', bailian: '', minimax: '(sniffs)', fish: '[sniffle]', elevenlabs: '[sniffs]', word: '', style: '轻轻吸了下鼻子' },
+  沉吟: { volcano3: '', bailian: '', minimax: '(humming)', fish: '[hmm]', elevenlabs: '[hmms]', word: '嗯', style: '若有所思地轻哼沉吟' },
+  犹豫: { volcano3: '', bailian: '', minimax: '(emm)', fish: '[hesitates]', elevenlabs: '[hesitates]', word: '呃', style: '边想边找词地停顿一下' }
 }
+
+const COT_STYLE_TO_VOLCANO3_TAG: [RegExp, string][] = [
+  [/asmr/i, 'whispering'],
+  [/放轻|温柔|体贴|共情|暖心|安抚|安慰|gentle|warm|soft/i, 'reassuring'],
+  [/兴奋|激动|热情|冲劲|excited|enthusiastic/i, 'excited'],
+  [/开心|愉快|欢快|喜悦|笑意|调皮|俏皮|happy|playful/i, 'happy'],
+  [/惊叹|惊讶|吃惊|震惊|amazed|surprised/i, 'surprised'],
+  [/好奇|疑惑|纳闷|curious/i, 'curious'],
+  [/笃定|自信|肯定|有力|confident/i, 'confident'],
+  [/伤心|难过|委屈|低落|sad/i, 'sad'],
+  [/愤怒|生气|恼火|angry/i, 'angry'],
+  [/思考|沉思|若有所思|thoughtful/i, 'thoughtful'],
+  [/严肃|认真|郑重|serious/i, 'serious']
+]
 
 const COT_STYLE_TO_ENGLISH_TAG: [RegExp, string][] = [
   [/asmr|耳语|\bwhisper/i, 'whispering'],
@@ -195,6 +211,13 @@ function englishEmotionTag(style: string): string {
   return ''
 }
 
+function volcano3EmotionTag(style: string): string {
+  for (const [re, tag] of COT_STYLE_TO_VOLCANO3_TAG) {
+    if (re.test(style)) return tag
+  }
+  return ''
+}
+
 /** 编译到目标模型原生方言（整段一次合成，零拆句） */
 export function compileSpeechMarkup(raw: string, target: SpeechCompileTarget): string {
   const segments = parseSpeechMarkup(raw)
@@ -243,6 +266,9 @@ export function compileSpeechMarkup(raw: string, target: SpeechCompileTarget): s
       if (target === 'volcano-cot') {
         const safeStyle = normalizeVoicedCotStyle(seg.style)
         out.push(safeStyle ? `<cot text="${safeStyle}">${seg.text}</cot>` : seg.text)
+      } else if (target === 'volcano-v3' && !hasSpokenAfter) {
+        const tag = volcano3EmotionTag(seg.style)
+        out.push(tag ? `[${tag}] ${seg.text}` : seg.text)
       } else if ((target === 'fish' || target === 'elevenlabs-v3') && !hasSpokenAfter) {
         // 方括号情绪标签无闭合符 [/tag]，仅允许在段尾无后续正常句时挂载，杜绝污染后半段基频
         const tag = englishEmotionTag(seg.style)
@@ -260,6 +286,12 @@ export function compileSpeechMarkup(raw: string, target: SpeechCompileTarget): s
     lastWasPause = false
     if (target === 'volcano-cot') {
       if (fx.word) out.push(`<cot text="${fx.style.replace(/"/g, '')}">${fx.word}</cot>`)
+    } else if (target === 'volcano-v3') {
+      if (fx.volcano3) {
+        out.push(` ${fx.volcano3} `)
+      } else if (fx.word) {
+        out.push(`${fx.word}，`)
+      }
     } else if (target === 'bailian-brackets') {
       if (fx.bailian && fx.bailian !== 'breath') out.push(`[${fx.bailian}]`)
     } else if (target === 'minimax') {
@@ -272,7 +304,17 @@ export function compileSpeechMarkup(raw: string, target: SpeechCompileTarget): s
       out.push('，')
     }
   }
-  return out.join('').replace(/[ \t]{2,}/g, ' ').trim()
+  let joined = out.join('').replace(/[ \t]{2,}/g, ' ').trim()
+  if (target === 'volcano-v3') {
+    // 火山 3.0 官方规范 3.2：副语言标签后不要紧跟重复拟声词（如 [laughs] 哈哈哈 → [laughs]）
+    joined = joined
+      .replace(/(\[(?:laughs|chuckles|giggles)\])\s*(?:哈哈+|呵呵+|嘿嘿+|嘻嘻+)[，,、\s]*/g, '$1 ')
+      .replace(/(\[sighs\])\s*唉+[，,、\s]*/g, '$1 ')
+      .replace(/(\[coughs\])\s*咳+[，,、\s]*/g, '$1 ')
+      .replace(/[ \t]{2,}/g, ' ')
+      .trim()
+  }
+  return joined
 }
 
 export function stripSpeechTags(raw: string): string {

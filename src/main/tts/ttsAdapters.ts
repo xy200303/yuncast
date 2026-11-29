@@ -22,6 +22,11 @@ export interface TtsRoute {
 
 const VOLCANO_V3_URL = 'https://openspeech.bytedance.com/api/v3/tts/unidirectional'
 const VOLCANO_V3_END_CODE = 20000000
+const VOLCANO_3_STREAM_BASE = 'https://voice.cn-beijing.volces.com/api/v3/text-to-speech'
+
+export function isVolcano3Model(modelId: string): boolean {
+  return modelId === 'doubao-seed-tts-3.0' || modelId === 'seed-icl-3.0'
+}
 const BAILIAN_TTS_PATH = '/services/aigc/multimodal-generation/generation'
 const BAILIAN_QWEN_TTS_PREFIX = 'qwen3-tts'
 const MAAS_TTS_PATH = '/services/audio/tts/SpeechSynthesizer'
@@ -198,6 +203,91 @@ function buildVolcanoPayload(
   }
 }
 
+export function buildVolcano3Payload(
+  text: string,
+  route: TtsRoute,
+  opts: { format: string; sampleRate: number; sectionId?: string }
+): Record<string, unknown> {
+  const p = route.params
+  const rawFmt = opts.format === 'ogg' ? 'ogg_opus' : opts.format
+  const format = rawFmt === 'pcm' || rawFmt === 'ogg_opus' ? rawFmt : 'mp3'
+  // 火山 3.0 官方约束：ogg_opus 固定 48000 Hz；mp3 在 8000 Hz 时码率只能为 64000 bps；pcm 省略 bit_rate
+  const sampleRate = format === 'ogg_opus' ? 48000 : opts.sampleRate
+  const rawBitRate = asNumber(p.bit_rate, 160000) === 64000 ? 64000 : 160000
+  const bitRate = format === 'mp3' && sampleRate === 8000 ? 64000 : rawBitRate
+
+  const outputFormat: Record<string, unknown> = {
+    format,
+    sample_rate: sampleRate,
+    ...(format !== 'pcm' ? { bit_rate: bitRate } : {})
+  }
+
+  const instruction = route.model.instruction ? clampInstruction(p.instruction) : ''
+  const speed = Math.min(2.0, Math.max(0.5, asNumber(p.rate, 1.0)))
+  const volume = Math.min(2.0, Math.max(0.5, asNumber(p.volume, 1.0)))
+  const pitch = Math.min(12, Math.max(-12, Math.round(asNumber(p.pitch, 0))))
+  const dialectBoost = String(p.dialect_boost ?? 'false') === 'true'
+  const languageCode = String(p.language_code ?? 'auto').trim() || 'auto'
+
+  const voiceSettings: Record<string, unknown> = {
+    speed,
+    volume,
+    pitch,
+    ...(instruction ? { instructions: [instruction] } : {}),
+    ...(route.isClone ? { similarity_boost: String(p.similarity_boost ?? 'true') !== 'false' } : {}),
+    ...(dialectBoost ? { dialect_boost: true } : {})
+  }
+
+  return {
+    text,
+    model_id: 'doubao-seed-tts-3.0',
+    language_code: languageCode,
+    output_format: outputFormat,
+    voice_settings: voiceSettings,
+    enable_subtitle: false,
+    ...(opts.sectionId ? { session_id: opts.sectionId } : {})
+  }
+}
+
+function formatVolcano3Error(status: number, rawBody: string, logid = ''): string {
+  let code = ''
+  let message = ''
+  let param = ''
+  for (const line of rawBody.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        error?: { code?: string; message?: string; param?: string; log_id?: string }
+      }
+      if (parsed.error) {
+        code = parsed.error.code ?? ''
+        message = parsed.error.message ?? ''
+        param = parsed.error.param ?? ''
+        if (!logid && parsed.error.log_id) logid = parsed.error.log_id
+        break
+      }
+    } catch {
+      // ignore non-JSON line
+    }
+  }
+  const suffix = logid ? `（logid=${logid}）` : ''
+  if (status === 401) {
+    return `火山 Seed-TTS 3.0 鉴权失败（401）：API Key 无效或未填写，请到设置 → 语音合成核对新版豆包语音控制台 API Key${suffix}`
+  }
+  if (status === 402 || code === 'insufficient_credits') {
+    return `火山 Seed-TTS 3.0 账户可用额度不足（402），请到火山控制台充值后重试${suffix}`
+  }
+  if (status === 403) {
+    return `火山 Seed-TTS 3.0 权限不足（403 ${code}）：请到火山豆包语音控制台 → 开通管理 确认已开启「语音合成大模型 3.0」及相关音色权限${message ? `（${message}）` : ''}${suffix}`
+  }
+  if (status === 404 || code === 'voice_not_found' || code === 'model_not_found') {
+    return `火山 Seed-TTS 3.0 找不到指定音色或模型（404 ${code}）：3.0 接口仅支持 3.0 预置或复刻音色，不支持 2.0/1.0 音色${message ? `（${message}）` : ''}${suffix}`
+  }
+  const detail = [code, param ? `param=${param}` : '', message].filter(Boolean).join(' ')
+  return `火山 Seed-TTS 3.0 请求失败 ${status}: ${(detail || rawBody).slice(0, 220)}${suffix}`
+}
+
 export async function synthesizeVolcanoAdapter(
   text: string,
   outPath: string,
@@ -210,6 +300,66 @@ export async function synthesizeVolcanoAdapter(
     throw new Error('火山引擎接入缺 API Key：到设置 → 语音合成填新版控制台的 API Key')
   }
   const p = route.params
+
+  if (isVolcano3Model(route.modelId)) {
+    const payload = buildVolcano3Payload(text, route, {
+      format: String(p.format ?? 'mp3'),
+      sampleRate: asNumber(p.sample_rate, 24000),
+      sectionId
+    })
+    const url = `${VOLCANO_3_STREAM_BASE}/${encodeURIComponent(route.voice)}/streaming`
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Api-Key': apiKey,
+        'X-Request-Id': randomUUID()
+      },
+      body: JSON.stringify(payload),
+      signal: combinedSignal(signal)
+    })
+    const logid = res.headers.get('x-tt-logid') ?? ''
+    if (!res.ok) {
+      const body = await res.text().catch(() => '')
+      throw new Error(formatVolcano3Error(res.status, body, logid))
+    }
+    const raw = await res.text()
+    const chunks: Buffer[] = []
+    let finished = false
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      let ev: {
+        event?: string
+        audio?: string
+        is_final?: boolean
+        error?: { code?: string; message?: string; param?: string }
+      }
+      try {
+        ev = JSON.parse(trimmed)
+      } catch {
+        continue
+      }
+      if (ev.event === 'audio' && ev.audio) {
+        chunks.push(Buffer.from(ev.audio, 'base64'))
+        continue
+      }
+      if (ev.event === 'final') {
+        finished = true
+        break
+      }
+      if (ev.event === 'error') {
+        throw new Error(formatVolcano3Error(400, trimmed, logid))
+      }
+    }
+    if (chunks.length === 0) {
+      throw new Error(finished ? '火山 Seed-TTS 3.0 未返回音频数据' : '火山 Seed-TTS 3.0 响应异常（无音频帧）')
+    }
+    await mkdir(dirname(outPath), { recursive: true }).catch(() => undefined)
+    await writeFile(outPath, Buffer.concat(chunks))
+    return
+  }
+
   const reqParams = buildVolcanoPayload(text, route, {
     format: String(p.format ?? 'mp3'),
     sampleRate: asNumber(p.sample_rate, 24000),
@@ -293,7 +443,7 @@ async function* streamRawBinaryPcm(
   }
 }
 
-/** 火山 V3 HTTP Chunked NDJSON 真流式合成（24kHz s16le 单声道 PCM） */
+/** 火山 3.0 / 2.0 HTTP Chunked JSONL 真流式合成（24kHz s16le 单声道 PCM） */
 export async function* synthesizeVolcanoStreamAdapter(
   text: string,
   route: TtsRoute,
@@ -303,6 +453,85 @@ export async function* synthesizeVolcanoStreamAdapter(
   const apiKey = String(route.connection.params.apiKey ?? '')
   if (!apiKey) throw new Error('火山引擎接入缺 API Key：到设置 → 语音合成填 API Key')
   const sampleRate = 24000
+
+  let carry: Buffer | null = null
+  const emitPcm = (rawBuf: Buffer): Buffer | null => {
+    let chunk = carry ? Buffer.concat([carry, rawBuf]) : rawBuf
+    carry = null
+    if (chunk.length < 2) {
+      carry = chunk
+      return null
+    }
+    if (chunk.length % 2 !== 0) {
+      carry = chunk.subarray(chunk.length - 1)
+      chunk = chunk.subarray(0, chunk.length - 1)
+    }
+    return chunk
+  }
+
+  if (isVolcano3Model(route.modelId)) {
+    const payload = buildVolcano3Payload(text, route, {
+      format: 'pcm',
+      sampleRate,
+      sectionId
+    })
+    const url = `${VOLCANO_3_STREAM_BASE}/${encodeURIComponent(route.voice)}/streaming`
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Api-Key': apiKey,
+        'X-Request-Id': randomUUID()
+      },
+      body: JSON.stringify(payload),
+      signal: combinedSignal(signal)
+    })
+    const logid = res.headers.get('x-tt-logid') ?? ''
+    if (!res.ok) {
+      const body = await res.text().catch(() => '')
+      throw new Error(formatVolcano3Error(res.status, body, logid))
+    }
+    if (!res.body) throw new Error('火山 Seed-TTS 3.0 流式响应无正文')
+
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) {
+        buffer += decoder.decode()
+      } else {
+        buffer += decoder.decode(value, { stream: true })
+      }
+      const lines = done ? buffer.split(/\r?\n/) : buffer.split(/\r?\n/)
+      buffer = done ? '' : (lines.pop() ?? '')
+      for (const line of lines) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        let ev: {
+          event?: string
+          audio?: string
+          error?: { code?: string; message?: string; param?: string }
+        }
+        try {
+          ev = JSON.parse(trimmed)
+        } catch {
+          continue
+        }
+        if (ev.event === 'audio' && ev.audio) {
+          const pcm = emitPcm(Buffer.from(ev.audio, 'base64'))
+          if (pcm) yield { pcm, sampleRate }
+        } else if (ev.event === 'final') {
+          return
+        } else if (ev.event === 'error') {
+          throw new Error(formatVolcano3Error(400, trimmed, logid))
+        }
+      }
+      if (done) break
+    }
+    return
+  }
+
   const reqParams = buildVolcanoPayload(text, route, {
     format: 'pcm',
     sampleRate,
@@ -328,20 +557,6 @@ export async function* synthesizeVolcanoStreamAdapter(
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
-  let carry: Buffer | null = null
-  const emitPcm = (rawBuf: Buffer): Buffer | null => {
-    let chunk = carry ? Buffer.concat([carry, rawBuf]) : rawBuf
-    carry = null
-    if (chunk.length < 2) {
-      carry = chunk
-      return null
-    }
-    if (chunk.length % 2 !== 0) {
-      carry = chunk.subarray(chunk.length - 1)
-      chunk = chunk.subarray(0, chunk.length - 1)
-    }
-    return chunk
-  }
   while (true) {
     const { done, value } = await reader.read()
     if (done) break
@@ -377,7 +592,7 @@ export async function* synthesizeBailianStreamAdapter(
   const apiKey = String(route.connection.params.apiKey ?? '')
   const sampleRate = asNumber(route.params.sample_rate, 24000)
   const target = buildBailianTarget(sendText, route, { stream: true })
-  const res = await fetch(target.url, {
+  let res = await fetch(target.url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -387,6 +602,29 @@ export async function* synthesizeBailianStreamAdapter(
     body: JSON.stringify(target.body),
     signal: combinedSignal(signal)
   })
+  // 百炼子业务空间常未单独授权 qwen3-tts-instruct-flash 报 404 Model not exist：自动无损降级至同音色的 qwen3-tts-flash
+  if (!res.ok && res.status === 404 && route.modelId === 'qwen3-tts-instruct-flash') {
+    const errBody = await res.text().catch(() => '')
+    if (/Model not exist/i.test(errBody)) {
+      const fallbackTarget = buildBailianTarget(
+        sendText,
+        { ...route, modelId: 'qwen3-tts-flash', model: { ...route.model, id: 'qwen3-tts-flash', instruction: false } },
+        { stream: true }
+      )
+      res = await fetch(fallbackTarget.url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+          'X-DashScope-SSE': 'enable'
+        },
+        body: JSON.stringify(fallbackTarget.body),
+        signal: combinedSignal(signal)
+      })
+    } else {
+      throw new Error(`百炼流式 TTS 请求失败 ${res.status}: ${errBody.slice(0, 200)}`)
+    }
+  }
   if (!res.ok) {
     const body = await res.text().catch(() => '')
     throw new Error(`百炼流式 TTS 请求失败 ${res.status}: ${body.slice(0, 200)}`)
@@ -443,7 +681,7 @@ export async function synthesizeBailianAdapter(
     throw new Error('阿里云百炼接入缺 API Key：到设置 → 语音合成填 API Key')
   }
   const target = buildBailianTarget(text, route, { stream: false })
-  const res = await fetch(target.url, {
+  let res = await fetch(target.url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -452,6 +690,28 @@ export async function synthesizeBailianAdapter(
     body: JSON.stringify(target.body),
     signal: combinedSignal(signal)
   })
+  // 百炼子业务空间常未单独授权 qwen3-tts-instruct-flash 报 404 Model not exist：自动无损降级至同音色的 qwen3-tts-flash
+  if (!res.ok && res.status === 404 && route.modelId === 'qwen3-tts-instruct-flash') {
+    const errBody = await res.text().catch(() => '')
+    if (/Model not exist/i.test(errBody)) {
+      const fallbackTarget = buildBailianTarget(
+        text,
+        { ...route, modelId: 'qwen3-tts-flash', model: { ...route.model, id: 'qwen3-tts-flash', instruction: false } },
+        { stream: false }
+      )
+      res = await fetch(fallbackTarget.url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`
+        },
+        body: JSON.stringify(fallbackTarget.body),
+        signal: combinedSignal(signal)
+      })
+    } else {
+      throw new Error(`百炼 TTS 请求失败 ${res.status}: ${errBody.slice(0, 200)}`)
+    }
+  }
   if (!res.ok) {
     const body = await res.text().catch(() => '')
     throw new Error(`百炼 TTS 请求失败 ${res.status}: ${body.slice(0, 200)}`)

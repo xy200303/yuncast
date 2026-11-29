@@ -309,7 +309,7 @@ export const voiceTools = [
     expose: { agent: true, mcp: true },
     description:
       '改音色的显示名和/或风格指令（instruction：≤100 字的自然语言演法底色，如「年轻活泼的女性，语速较快，带货场景」）。' +
-      '风格指令生效范围：阿里云百炼支持 instruction 的模型、火山 seed-tts-2.0（走语音指令）；火山复刻音色（seed-icl-2.0）不支持，写了也不发。' +
+      '风格指令生效范围：阿里云百炼支持 instruction 的模型、火山 Seed-TTS 3.0 / 声音复刻 3.0 / Seed-TTS 2.0（仅火山声音复刻 2.0 不支持，写了也不发）。' +
       '只影响之后的新合成（已合成的音频不动）；节目级/agent 逐条指定的指令优先级更高。name 和 instruction 至少传一个。voiceId 传音色库记录 id（voice_list 的 id 字段）。',
     parameters: Type.Object({
       voiceId: Type.String({ description: '音色库记录 id（voice_list 的 id 字段）' }),

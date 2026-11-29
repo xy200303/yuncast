@@ -39,6 +39,8 @@ import {
 
 const VOLCANO_V3_CLONE_URL = 'https://openspeech.bytedance.com/api/v3/tts/voice_clone'
 const VOLCANO_V3_GET_VOICE_URL = 'https://openspeech.bytedance.com/api/v3/tts/get_voice'
+const VOLCANO_3_CLONE_URL = 'https://voice.cn-beijing.volces.com/api/v3/tts/voice_clone'
+const VOLCANO_3_GET_VOICE_URL = 'https://voice.cn-beijing.volces.com/api/v3/tts/get_voice'
 const MAAS_CLONE_PATH = '/services/audio/tts/customization'
 const MAAS_BASE = '.cn-beijing.maas.aliyuncs.com/api/v1'
 
@@ -142,8 +144,8 @@ export class VoiceService {
     if (!prepared.ok || !prepared.path) {
       return { ok: false, error: prepared.error ?? '样本处理失败：换个 wav / mp3 / m4a 试试' }
     }
-    // 提交前的前置校验：时长不合规（火山 14–30s）必然白跑一次训练，先拦下来
-    const durationError = await this.checkSampleDuration(prepared.path, 'volcano')
+    // 提交前的前置校验：时长不合规（火山 3.0 为 10–60s，2.0 为 14–30s）必然白跑一次训练，先拦下来
+    const durationError = await this.checkSampleDuration(prepared.path, 'volcano', input.model)
     if (durationError) return { ok: false, error: durationError }
     const samplePath = await this.archiveSample(prepared.path)
     if (!samplePath) return { ok: false, error: '样本归档失败：检查文件是否可读写' }
@@ -188,7 +190,8 @@ export class VoiceService {
     const audio = await readFile(voice.samplePath)
     const format = extname(voice.samplePath).replace('.', '').toLowerCase()
     const customSpeakerId = `anchor${randomUUID().replace(/-/g, '')}`
-    const res = await fetch(VOLCANO_V3_CLONE_URL, {
+    const cloneUrl = voice.model === 'seed-icl-3.0' ? VOLCANO_3_CLONE_URL : VOLCANO_V3_CLONE_URL
+    const res = await fetch(cloneUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -249,7 +252,8 @@ export class VoiceService {
     const voice = this.storage.listVoices().find((v) => v.id === id)
     if (!voice || voice.status !== 'training') return true
     try {
-      const res = await fetch(VOLCANO_V3_GET_VOICE_URL, {
+      const getVoiceUrl = voice.model === 'seed-icl-3.0' ? VOLCANO_3_GET_VOICE_URL : VOLCANO_V3_GET_VOICE_URL
+      const res = await fetch(getVoiceUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -654,10 +658,17 @@ export class VoiceService {
    * 样本时长前置校验（提交给平台前）：探不出来（ffmpeg 读不了时长）不拦，交给服务端校验。
    * 时长要求各家不同（sampleAudio.CLONE_SAMPLE_DURATION），超了必失败，先拦下来给中文指引。
    */
-  private async checkSampleDuration(filePath: string, provider: TtsProvider): Promise<string | null> {
+  private async checkSampleDuration(
+    filePath: string,
+    provider: TtsProvider,
+    model?: string
+  ): Promise<string | null> {
     const seconds = await probeSampleDuration(filePath)
     if (seconds === null) return null
-    const rule = CLONE_SAMPLE_DURATION[provider]
+    const rule =
+      provider === 'volcano' && model === 'seed-icl-3.0'
+        ? { min: 10, max: 60, hint: '10–60 秒清晰人声（wav/mp3/m4a，≤10MB，无背景音乐）' }
+        : CLONE_SAMPLE_DURATION[provider]
     const label = TTS_PROVIDER_SHORT[provider] ?? provider
     if (seconds < rule.min) {
       return `样本太短（${seconds.toFixed(1)} 秒）：${label}复刻要求 ${rule.hint}，重新录/选一段再提交`
@@ -845,11 +856,8 @@ function parseVolcanoCloneState(status: number | undefined): 'training' | 'ready
 /** V3 复刻常见错误码的中文说法（其余原样透出 code + message） */
 function volcanoCloneError(code: number | undefined, message: string | undefined, httpStatus: number, logid = ''): string {
   if (httpStatus === 401 || httpStatus === 403) {
-    // 401=key 无效；403 + volc.megatts.timbre 是账号没开通「音色服务」（官方文档：后付费音色
-    // 需要同时勾选「声音复刻模型2.0」和「音色服务」，并手动开通后付费音色服务——
-    // 控制台显示有复刻权限但音色服务没开，就会报这个）
     const logidHint = logid ? `（排查凭据 logid=${logid}，可附在火山工单里）` : ''
-    return `火山鉴权失败（HTTP ${httpStatus}）${message ? `：${message}` : ''}。这个错通常是账号只开通了「声音复刻模型2.0」、没开通「音色服务」：到火山新版控制台 → 豆包语音 → 开通管理，确认「音色服务」已开通并开启后付费${logidHint}`
+    return `火山鉴权失败（HTTP ${httpStatus}）${message ? `：${message}` : ''}。请到火山新版控制台 → 豆包语音 → 开通管理，确认已开通对应版本的「声音复刻模型（3.0 / 2.0）」与「音色服务」并开启后付费${logidHint}`
   }
   const known: Record<number, string> = {
     45001104: '声纹校验未通过：换一段更清晰、无伴奏的人声样本',

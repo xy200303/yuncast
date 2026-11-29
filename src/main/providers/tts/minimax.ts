@@ -109,10 +109,35 @@ const STARTER_VOICES: VoiceGroup[] = [
 
 const models: TtsModelSpec[] = [
   {
+    id: 'speech-2.8-hd',
+    label: 'Speech 2.8 HD',
+    note: '新一代旗舰高保真模型，高还原声音复刻与原生气口/笑声标签表现最佳',
+    kind: 'tts',
+    streaming: true,
+    inlineTags: true,
+    cloneTarget: true,
+    params: MINIMAX_PARAMS,
+    voices: STARTER_VOICES
+  },
+  {
+    id: 'speech-2.8-turbo',
+    label: 'Speech 2.8 Turbo',
+    note: '新一代极速互动模型，超低首包延迟，支持声音复刻与原生演法标签',
+    kind: 'tts',
+    streaming: true,
+    inlineTags: true,
+    cloneTarget: true,
+    params: MINIMAX_PARAMS,
+    voices: STARTER_VOICES
+  },
+  {
     id: 'speech-2.6-hd',
     label: 'Speech 2.6 HD',
-    note: '旗舰高保真拟人模型，中文口语自然度与情绪张力最佳',
+    note: '高保真拟人模型，中文口语自然度与情绪张力优秀',
     kind: 'tts',
+    streaming: true,
+    inlineTags: true,
+    cloneTarget: true,
     params: MINIMAX_PARAMS,
     voices: STARTER_VOICES
   },
@@ -121,6 +146,9 @@ const models: TtsModelSpec[] = [
     label: 'Speech 2.6 Turbo',
     note: '低延迟极速版，适合边播边配与高并发实时互动',
     kind: 'tts',
+    streaming: true,
+    inlineTags: true,
+    cloneTarget: true,
     params: MINIMAX_PARAMS,
     voices: STARTER_VOICES
   },
@@ -129,6 +157,8 @@ const models: TtsModelSpec[] = [
     label: 'Speech 02 HD',
     note: '经典高清版，音质稳定均衡',
     kind: 'tts',
+    streaming: true,
+    cloneTarget: true,
     params: MINIMAX_PARAMS,
     voices: STARTER_VOICES
   },
@@ -137,6 +167,8 @@ const models: TtsModelSpec[] = [
     label: 'Speech 02 Turbo',
     note: '经典高速轻量版，成本更低',
     kind: 'tts',
+    streaming: true,
+    cloneTarget: true,
     params: MINIMAX_PARAMS,
     voices: STARTER_VOICES
   }
@@ -146,11 +178,11 @@ export const minimaxTtsProvider: TtsProviderManifest = {
   id: 'minimax',
   label: `${TTS_PROVIDER_SHORT.minimax}（海螺语音）`,
   icon: 'minimax',
-  note: '中文拟人度第一梯队，支持实时拉取系统/克隆/设计音色与情绪控制',
+  note: '中文拟人度第一梯队，支持本地样本快速声音复刻（¥9.9/音色）、SSE 真流式与情绪控制',
   supportsDynamicVoices: true,
   capabilities: {
-    streaming: false,
-    clone: false,
+    streaming: true,
+    clone: true,
     instruction: false,
     formats: ['mp3', 'wav', 'pcm']
   },

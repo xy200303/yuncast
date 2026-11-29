@@ -52,6 +52,8 @@ export function AudioCloneDialog({
 }) {
   const ttsConnections = useAppStore((s) => s.ttsConnections)
   const ttsProviders = useAppStore((s) => s.ttsProviders)
+  const llmConnections = useAppStore((s) => s.connections)
+  const fetchRemoteVoices = useAppStore((s) => s.fetchRemoteVoices)
   const setVoices = useAppStore((s) => s.setVoices)
   const openSettings = useAppStore((s) => s.openSettings)
 
@@ -82,10 +84,17 @@ export function AudioCloneDialog({
     return out
   }, [ttsConnections, ttsProviders])
 
-  const hasBailianKey = useMemo(
-    () => ttsConnections.some((c) => c.providerId === 'bailian' && c.hasSecret),
-    [ttsConnections]
+  const hasBailianOrQwenKey = useMemo(
+    () =>
+      ttsConnections.some((c) => c.providerId === 'bailian' && c.hasSecret) ||
+      llmConnections.some((c) => c.providerId === 'qwen' && c.ready),
+    [ttsConnections, llmConnections]
   )
+  const hasGoogleKey = useMemo(
+    () => llmConnections.some((c) => c.providerId === 'google' && c.ready),
+    [llmConnections]
+  )
+  const hasBailianKey = hasBailianOrQwenKey || hasGoogleKey
 
   const [samplePath, setSamplePath] = useState('')
   const [doCloneVoice, setDoCloneVoice] = useState(true)
@@ -253,9 +262,10 @@ export function AudioCloneDialog({
       let extractedStyle = ''
       let extractedCatchphrases = ''
 
-      // 1. 如需要公网直链（百炼复刻或提取风格），只上传一次，两端共享
+      // 1. 如需要公网直链（百炼复刻或百炼风格解析），只上传一次，两端共享；MiniMax/Fish/ElevenLabs/火山 + Gemini 全走本地文件直传
       const needsPublicUrl =
-        (doCloneVoice && activeCandidate?.providerId === 'bailian') || doExtractStyle
+        (doCloneVoice && activeCandidate?.providerId === 'bailian') ||
+        (doExtractStyle && hasBailianOrQwenKey)
       if (needsPublicUrl) {
         setBusyStep('正在上传参考音频以供云端解析…')
         const up = await window.api.voice.uploadTemp(samplePath)
@@ -301,6 +311,13 @@ export function AudioCloneDialog({
         }
         const latestVoices = await window.api.voice.list()
         setVoices(latestVoices)
+        if (
+          activeCandidate.providerId === 'minimax' ||
+          activeCandidate.providerId === 'fish' ||
+          activeCandidate.providerId === 'elevenlabs'
+        ) {
+          void fetchRemoteVoices(activeCandidate.connectionId)
+        }
         const target =
           cloned.voice ?? latestVoices.find((v) => v.name === voiceName.trim() && v.model === modelId)
         if (target) {
@@ -483,14 +500,14 @@ export function AudioCloneDialog({
                         }}
                       >
                         <Settings className="mr-1 size-3" />
-                        去配火山/百炼
+                        去配语音服务
                       </Button>
                     )}
                   </div>
                   <p className="mt-0.5 text-[11.5px] text-muted-foreground">
                     {cloneCandidates.length > 0
-                      ? '克隆完成后自动设为本场默认音色，百炼会自动后台换链无需手动操作'
-                      : '需在设置 → 语音合成启用支持声音克隆的模型（阿里云百炼 / 火山引擎）'}
+                      ? '支持百炼 / MiniMax / Fish Audio / ElevenLabs / 火山，克隆完成后自动设为本场默认音色'
+                      : '需在设置 → 语音合成添加任意语音服务（百炼 / MiniMax / Fish / ElevenLabs / 火山）'}
                   </p>
                 </div>
               </label>

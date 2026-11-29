@@ -6,13 +6,17 @@ import { createHash, randomUUID } from 'node:crypto'
 import { app } from 'electron'
 import type { StorageService } from '../db/StorageService'
 import { clampInstruction, type TtsService } from './TtsService'
+import { elevenLabsBaseUrl, fishBaseUrl, minimaxBaseUrl } from './ttsAdapters'
+import type { TempUploadService } from './TempUpload'
 import {
   getTtsProvider,
   isTtsConnectionReady,
   ttsModelSpec
 } from '../providers/registry'
 import {
+  TTS_PROVIDER_SHORT,
   type TtsConnection,
+  type TtsProvider,
   type VoiceCloneInput,
   type VoiceRecord,
   type VoiceUsage
@@ -51,7 +55,8 @@ export class VoiceService {
     private readonly tts: TtsService,
     private readonly onChanged: (voices: VoiceRecord[]) => void,
     /** 试听由主进程直接出声（aux 槽：不打断正在播报的话术） */
-    private readonly play: (itemId: string, filePath: string) => Promise<{ ok: boolean; error?: string }>
+    private readonly play: (itemId: string, filePath: string) => Promise<{ ok: boolean; error?: string }>,
+    private readonly tempUpload?: TempUploadService
   ) {}
 
   /** 音色样本跟着音色库走（应用级，不随项目）：<userData>/voices/ */
@@ -109,6 +114,15 @@ export class VoiceService {
 
     if (provider === 'volcano') {
       return this.cloneVolcano(name, input, connection)
+    }
+    if (provider === 'minimax') {
+      return this.cloneMiniMax(name, input, connection)
+    }
+    if (provider === 'fish') {
+      return this.cloneFish(name, input, connection)
+    }
+    if (provider === 'elevenlabs') {
+      return this.cloneElevenLabs(name, input, connection)
     }
     return this.cloneBailian(name, input, connection)
   }
@@ -277,18 +291,25 @@ export class VoiceService {
     input: VoiceCloneInput,
     connection: TtsConnection
   ): Promise<{ ok: true; voice: VoiceRecord } | { ok: false; error: string }> {
-    const sampleUrl = input.sampleUrl?.trim() ?? ''
-    if (!sampleUrl) {
-      return {
-        ok: false,
-        error: '百炼复刻需要公网可访问的音频地址：把样本传到可访问的 URL 后粘贴'
-      }
-    }
     const workspaceId = String(connection.params.workspaceId ?? '')
     if (!workspaceId) {
       return {
         ok: false,
         error: '百炼复刻需要「业务空间 ID」：到设置 → 语音合成给这条接入填上'
+      }
+    }
+    let sampleUrl = input.sampleUrl?.trim() ?? ''
+    if (!sampleUrl && input.samplePath && existsSync(input.samplePath) && this.tempUpload) {
+      const up = await this.tempUpload.upload(input.samplePath)
+      if (!up.ok || !up.url) {
+        return { ok: false, error: up.error ?? '自动生成百炼临时公网音频链接失败，请手动生成直链后重试' }
+      }
+      sampleUrl = up.url
+    }
+    if (!sampleUrl) {
+      return {
+        ok: false,
+        error: '百炼复刻需要公网可访问的音频地址或本地样本文件：请先选择样本或生成直链'
       }
     }
     // 本地样本可选归档（留痕用，API 只认 URL）；有本地样本就先做时长前置校验（百炼 10–60s）
@@ -380,21 +401,262 @@ export class VoiceService {
     return voiceId
   }
 
+  // ---------- MiniMax 声音复刻（本地直传 /v1/files/upload + /v1/voice_clone，秒级同步完成） ----------
+
+  private async prepareLocalSample(
+    rawSamplePath: string | undefined,
+    provider: TtsProvider
+  ): Promise<{ ok: true; samplePath: string } | { ok: false; error: string }> {
+    if (!rawSamplePath || !existsSync(rawSamplePath)) {
+      return { ok: false, error: '样本文件不存在，请重新选择或录制音频' }
+    }
+    const prepared = await ensureCloneSample(rawSamplePath, this.stagingDir())
+    if (!prepared.ok || !prepared.path) {
+      return { ok: false, error: prepared.error ?? '样本处理失败：换个 wav / mp3 / m4a 试试' }
+    }
+    const durationError = await this.checkSampleDuration(prepared.path, provider)
+    if (durationError) return { ok: false, error: durationError }
+    const samplePath = await this.archiveSample(prepared.path)
+    if (!samplePath) return { ok: false, error: '样本归档失败：检查文件是否可读写' }
+    return { ok: true, samplePath }
+  }
+
+  private async cloneMiniMax(
+    name: string,
+    input: VoiceCloneInput,
+    connection: TtsConnection
+  ): Promise<{ ok: true; voice: VoiceRecord } | { ok: false; error: string }> {
+    const apiKey = String(connection.params.apiKey ?? '').trim()
+    if (!apiKey) return { ok: false, error: 'MiniMax 接入缺 API Key：到设置 → 语音合成填写' }
+    const prep = await this.prepareLocalSample(input.samplePath, 'minimax')
+    if (!prep.ok) return prep
+
+    const now = Date.now()
+    const voiceId = `yc_${now.toString(36)}_${randomUUID().replace(/-/g, '').slice(0, 8)}`
+    const voice: VoiceRecord = {
+      id: randomUUID(),
+      name,
+      provider: 'minimax',
+      voiceType: '',
+      model: input.model,
+      connectionId: connection.id,
+      instruction: '',
+      samplePath: prep.samplePath,
+      status: 'training',
+      error: '',
+      authorized: true,
+      authorizedAt: now,
+      createdAt: now,
+      updatedAt: now
+    }
+    this.storage.saveVoice(voice)
+    this.emitChanged()
+
+    try {
+      const base = minimaxBaseUrl(connection.params)
+      const bytes = await readFile(prep.samplePath)
+      const form = new FormData()
+      form.append('purpose', 'voice_clone')
+      form.append('file', new Blob([bytes], { type: 'audio/mpeg' }), 'sample.mp3')
+
+      const upRes = await fetch(`${base}/v1/files/upload`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}` },
+        body: form,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      })
+      const upData = (await upRes.json().catch(() => ({}))) as {
+        file?: { file_id?: number | string }
+        base_resp?: { status_code?: number; status_msg?: string }
+      }
+      if (!upRes.ok || (upData.base_resp?.status_code && upData.base_resp.status_code !== 0)) {
+        throw new Error(
+          `MiniMax 样本上传失败（${upData.base_resp?.status_code ?? upRes.status}）：${upData.base_resp?.status_msg ?? ''}`
+        )
+      }
+      const fileId = upData.file?.file_id
+      if (fileId === undefined || fileId === null || fileId === '') {
+        throw new Error('MiniMax 样本上传未返回 file_id')
+      }
+
+      const cloneRes = await fetch(`${base}/v1/voice_clone`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({ file_id: fileId, voice_id: voiceId }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      })
+      const cloneData = (await cloneRes.json().catch(() => ({}))) as {
+        base_resp?: { status_code?: number; status_msg?: string }
+      }
+      if (!cloneRes.ok || (cloneData.base_resp?.status_code && cloneData.base_resp.status_code !== 0)) {
+        throw new Error(
+          `MiniMax 声音复刻失败（${cloneData.base_resp?.status_code ?? cloneRes.status}）：${cloneData.base_resp?.status_msg ?? ''}`
+        )
+      }
+
+      const readyVoice: VoiceRecord = { ...voice, voiceType: voiceId, status: 'ready', updatedAt: Date.now() }
+      this.storage.saveVoice(readyVoice)
+      this.emitChanged()
+      return { ok: true, voice: readyVoice }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      this.fail(voice.id, msg)
+      return { ok: false, error: msg }
+    }
+  }
+
+  // ---------- Fish Audio 即时声音克隆（POST /model，multipart fast 模式，秒级就绪） ----------
+
+  private async cloneFish(
+    name: string,
+    input: VoiceCloneInput,
+    connection: TtsConnection
+  ): Promise<{ ok: true; voice: VoiceRecord } | { ok: false; error: string }> {
+    const apiKey = String(connection.params.apiKey ?? '').trim()
+    if (!apiKey) return { ok: false, error: 'Fish Audio 接入缺 API Key：到设置 → 语音合成填写' }
+    const prep = await this.prepareLocalSample(input.samplePath, 'fish')
+    if (!prep.ok) return prep
+
+    const now = Date.now()
+    const voice: VoiceRecord = {
+      id: randomUUID(),
+      name,
+      provider: 'fish',
+      voiceType: '',
+      model: input.model,
+      connectionId: connection.id,
+      instruction: '',
+      samplePath: prep.samplePath,
+      status: 'training',
+      error: '',
+      authorized: true,
+      authorizedAt: now,
+      createdAt: now,
+      updatedAt: now
+    }
+    this.storage.saveVoice(voice)
+    this.emitChanged()
+
+    try {
+      const base = fishBaseUrl(connection.params)
+      const bytes = await readFile(prep.samplePath)
+      const form = new FormData()
+      form.append('type', 'tts')
+      form.append('title', name)
+      form.append('train_mode', 'fast')
+      form.append('visibility', 'private')
+      form.append('enhance_audio_quality', 'true')
+      form.append('voices', new Blob([bytes], { type: 'audio/mpeg' }), 'sample.mp3')
+
+      const res = await fetch(`${base}/model`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}` },
+        body: form,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      })
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '')
+        throw new Error(`Fish Audio 声音克隆失败 ${res.status}: ${errText.slice(0, 180)}`)
+      }
+      const data = (await res.json()) as { _id?: string; id?: string }
+      const voiceId = String(data._id ?? data.id ?? '').trim()
+      if (!voiceId) throw new Error('Fish Audio 声音克隆未返回模型 ID')
+
+      const readyVoice: VoiceRecord = { ...voice, voiceType: voiceId, status: 'ready', updatedAt: Date.now() }
+      this.storage.saveVoice(readyVoice)
+      this.emitChanged()
+      return { ok: true, voice: readyVoice }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      this.fail(voice.id, msg)
+      return { ok: false, error: msg }
+    }
+  }
+
+  // ---------- ElevenLabs Instant Voice Cloning（POST /v1/voices/add，秒级就绪） ----------
+
+  private async cloneElevenLabs(
+    name: string,
+    input: VoiceCloneInput,
+    connection: TtsConnection
+  ): Promise<{ ok: true; voice: VoiceRecord } | { ok: false; error: string }> {
+    const apiKey = String(connection.params.apiKey ?? '').trim()
+    if (!apiKey) return { ok: false, error: 'ElevenLabs 接入缺 API Key：到设置 → 语音合成填写' }
+    const prep = await this.prepareLocalSample(input.samplePath, 'elevenlabs')
+    if (!prep.ok) return prep
+
+    const now = Date.now()
+    const voice: VoiceRecord = {
+      id: randomUUID(),
+      name,
+      provider: 'elevenlabs',
+      voiceType: '',
+      model: input.model,
+      connectionId: connection.id,
+      instruction: '',
+      samplePath: prep.samplePath,
+      status: 'training',
+      error: '',
+      authorized: true,
+      authorizedAt: now,
+      createdAt: now,
+      updatedAt: now
+    }
+    this.storage.saveVoice(voice)
+    this.emitChanged()
+
+    try {
+      const base = elevenLabsBaseUrl(connection.params)
+      const bytes = await readFile(prep.samplePath)
+      const form = new FormData()
+      form.append('name', name)
+      form.append('remove_background_noise', 'false')
+      form.append('files', new Blob([bytes], { type: 'audio/mpeg' }), 'sample.mp3')
+
+      const res = await fetch(`${base}/v1/voices/add`, {
+        method: 'POST',
+        headers: { 'xi-api-key': apiKey },
+        body: form,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      })
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '')
+        throw new Error(`ElevenLabs 声音克隆失败 ${res.status}: ${errText.slice(0, 180)}`)
+      }
+      const data = (await res.json()) as { voice_id?: string }
+      const voiceId = String(data.voice_id ?? '').trim()
+      if (!voiceId) throw new Error('ElevenLabs 声音克隆未返回 voice_id')
+
+      const readyVoice: VoiceRecord = { ...voice, voiceType: voiceId, status: 'ready', updatedAt: Date.now() }
+      this.storage.saveVoice(readyVoice)
+      this.emitChanged()
+      return { ok: true, voice: readyVoice }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      this.fail(voice.id, msg)
+      return { ok: false, error: msg }
+    }
+  }
+
   // ---------- 通用 ----------
 
   /**
    * 样本时长前置校验（提交给平台前）：探不出来（ffmpeg 读不了时长）不拦，交给服务端校验。
    * 时长要求各家不同（sampleAudio.CLONE_SAMPLE_DURATION），超了必失败，先拦下来给中文指引。
    */
-  private async checkSampleDuration(filePath: string, provider: 'bailian' | 'volcano'): Promise<string | null> {
+  private async checkSampleDuration(filePath: string, provider: TtsProvider): Promise<string | null> {
     const seconds = await probeSampleDuration(filePath)
     if (seconds === null) return null
     const rule = CLONE_SAMPLE_DURATION[provider]
+    const label = TTS_PROVIDER_SHORT[provider] ?? provider
     if (seconds < rule.min) {
-      return `样本太短（${seconds.toFixed(1)} 秒）：${provider === 'volcano' ? '火山' : '百炼'}复刻要求 ${rule.hint}，重新录/选一段再提交`
+      return `样本太短（${seconds.toFixed(1)} 秒）：${label}复刻要求 ${rule.hint}，重新录/选一段再提交`
     }
     if (seconds > rule.max) {
-      return `样本太长（${seconds.toFixed(1)} 秒）：${provider === 'volcano' ? '火山' : '百炼'}复刻要求 ${rule.hint}，截短后再提交`
+      return `样本太长（${seconds.toFixed(1)} 秒）：${label}复刻要求 ${rule.hint}，截短后再提交`
     }
     return null
   }
@@ -432,6 +694,7 @@ export class VoiceService {
       clearInterval(timer)
       this.timers.delete(id)
     }
+    void this.deleteRemoteVoiceSlot(voice).catch(() => undefined)
     this.storage.deleteVoice(id)
     if (voice.samplePath) {
       // 没别的音色共用同一份样本才删文件
@@ -524,6 +787,39 @@ export class VoiceService {
       return { ok: true, audioPath }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  private async deleteRemoteVoiceSlot(voice: VoiceRecord): Promise<void> {
+    const voiceId = voice.voiceType.trim()
+    if (!voiceId) return
+    const conn = this.storage.ttsConnectionGet(voice.connectionId)
+    if (!conn) return
+    const apiKey = String(conn.params.apiKey ?? '').trim()
+    if (!apiKey) return
+
+    if (voice.provider === 'minimax') {
+      const base = minimaxBaseUrl(conn.params)
+      await fetch(`${base}/v1/delete_voice`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({ voice_type: 'voice_cloning', voice_id: voiceId }),
+        signal: AbortSignal.timeout(10_000)
+      })
+    } else if (voice.provider === 'fish') {
+      const base = fishBaseUrl(conn.params)
+      await fetch(`${base}/model/${encodeURIComponent(voiceId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(10_000)
+      })
+    } else if (voice.provider === 'elevenlabs') {
+      const base = elevenLabsBaseUrl(conn.params)
+      await fetch(`${base}/v1/voices/${encodeURIComponent(voiceId)}`, {
+        method: 'DELETE',
+        headers: { 'xi-api-key': apiKey },
+        signal: AbortSignal.timeout(10_000)
+      })
     }
   }
 

@@ -38,6 +38,16 @@ const FISH_PARAMS: ParamSpec[] = [
     default: 0.7
   },
   {
+    key: 'latency',
+    label: '流式延迟档位',
+    type: 'select',
+    default: 'normal',
+    options: [
+      { value: 'normal', label: 'normal（高稳定度，预合成推荐）' },
+      { value: 'balanced', label: 'balanced（低延迟 ~300ms，实时互动推荐）' }
+    ]
+  },
+  {
     key: 'format',
     label: '输出格式',
     type: 'select',
@@ -54,26 +64,32 @@ const models: TtsModelSpec[] = [
   {
     id: 's2.1-pro',
     label: 'Fish Speech S2.1 Pro',
-    note: '旗舰极速高表现力模型，支持括号情绪/笑声等演法标签与中英自然混读',
+    note: '旗舰极速高表现力模型，支持即时声音克隆、PCM 真流式与括号情绪/笑声标签',
     kind: 'tts',
+    streaming: true,
     inlineTags: true,
+    cloneTarget: true,
     params: FISH_PARAMS,
     voices: []
   },
   {
     id: 's2-pro',
     label: 'Fish Speech S2 Pro',
-    note: '稳定生产版，支持情绪标签与实时音色库',
+    note: '稳定生产版，支持即时声音克隆、PCM 真流式与情绪标签',
     kind: 'tts',
+    streaming: true,
     inlineTags: true,
+    cloneTarget: true,
     params: FISH_PARAMS,
     voices: []
   },
   {
     id: 's1',
     label: 'Fish Speech S1',
-    note: '经典稳定版',
+    note: '经典稳定版，支持声音克隆与流式合成',
     kind: 'tts',
+    streaming: true,
+    cloneTarget: true,
     params: FISH_PARAMS,
     voices: []
   }
@@ -83,11 +99,11 @@ export const fishTtsProvider: TtsProviderManifest = {
   id: 'fish',
   label: `${TTS_PROVIDER_SHORT.fish}（鱼音频）`,
   icon: 'fish',
-  note: '超高口语表现力与情绪标签支持，实时同步个人克隆与社区音色库',
+  note: '超高口语表现力与情绪标签支持，支持应用内一键声音克隆、PCM 真流式与社区音色库',
   supportsDynamicVoices: true,
   capabilities: {
-    streaming: false,
-    clone: false,
+    streaming: true,
+    clone: true,
     instruction: false,
     formats: ['mp3', 'wav', 'pcm']
   },

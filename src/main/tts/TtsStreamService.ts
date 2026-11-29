@@ -98,11 +98,10 @@ export class TtsStreamService {
     signal: AbortSignal,
     perf?: SynthPerformance
   ): AsyncGenerator<{ pcm: Buffer; sampleRate: number }> {
-    // 路由到百炼且模型标了 streaming 的音色直接用它的 SSE 真流式（接口已按官方文档核实）
     const route = this.tts.routeForVoice(voiceId)
     const programId = this.getProgramId() || undefined
-    if (route.provider === 'bailian' && route.model.streaming && route.connection.realtime) {
-      yield* this.tts.synthesizeBailianStream(text, voiceId, signal, perf, programId)
+    if (route.model.streaming && route.connection.realtime) {
+      yield* this.tts.synthesizeStream(text, voiceId, signal, perf, programId)
       return
     }
     // 其余情况（火山整段合成 / 模型未开放流式）：整段合成 → 解码 → 切块

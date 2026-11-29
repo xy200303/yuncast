@@ -132,10 +132,12 @@ export const minimaxProvider: LlmProviderDef = {
   ],
   endpointPresets: [
     { label: '国内站（OpenAI 兼容）', protocol: 'completions', baseUrl: 'https://api.minimaxi.com/v1' },
-    { label: '国内站（Anthropic 兼容）', protocol: 'anthropic', baseUrl: 'https://api.minimaxi.com/anthropic' }
+    { label: '国内站（Anthropic 兼容）', protocol: 'anthropic', baseUrl: 'https://api.minimaxi.com/anthropic' },
+    { label: '国际站（OpenAI 兼容）', protocol: 'completions', baseUrl: 'https://api.minimax.io/v1' },
+    { label: '国际站（Anthropic 兼容）', protocol: 'anthropic', baseUrl: 'https://api.minimax.io/anthropic' }
   ],
   defaultModel: 'MiniMax-M2.5',
-  modelSuggestions: ['MiniMax-M2.5', 'MiniMax-M2.5-highspeed', 'MiniMax-Text-01'],
+  modelSuggestions: ['MiniMax-M2.5', 'MiniMax-M2.5-highspeed', 'MiniMax-M2.1', 'MiniMax-Text-01'],
   toModelConfig(params, model) {
     const fallback =
       String(params.apiProtocol ?? '') === 'anthropic'

@@ -1095,7 +1095,7 @@ export interface PromptTemplateInfo {
 
 // ---------- 音色库（M8 声音克隆） ----------
 
-export type VoiceProvider = 'volcano' | 'bailian'
+export type VoiceProvider = TtsProvider
 export type VoiceStatus = 'training' | 'ready' | 'failed'
 
 export interface VoiceRecord {

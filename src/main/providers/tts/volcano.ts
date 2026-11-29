@@ -83,8 +83,9 @@ const models: TtsModelSpec[] = [
   {
     id: 'seed-tts-2.0',
     label: 'Seed-TTS 2.0',
-    note: '最新一代大模型音色（uranus 族），支持语音指令（context_texts，不计费）',
+    note: '最新一代大模型音色（uranus 族），支持 HTTP Chunked 真流式与语音指令（context_texts，不计费）',
     kind: 'tts',
+    streaming: true,
     instruction: true,
     params: volcanoParams([CONTEXT_INSTRUCTION_PARAM]),
     voices: seedTts2Voices
@@ -92,8 +93,10 @@ const models: TtsModelSpec[] = [
   {
     id: 'seed-icl-2.0',
     label: '声音复刻 2.0',
-    note: '只吃复刻出的 speaker_id；expressive 模式支持原生 cot 情绪标签',
+    note: '只吃复刻出的 speaker_id；expressive 模式支持原生 cot 情绪标签与 HTTP Chunked 真流式',
     kind: 'clone',
+    streaming: true,
+    inlineTags: true,
     cloneTarget: true,
     params: volcanoParams([
       {
@@ -116,9 +119,9 @@ export const volcanoTtsProvider: TtsProviderManifest = {
   id: 'volcano',
   label: `${TTS_PROVIDER_SHORT.volcano}（豆包语音）`,
   icon: 'volcano',
-  note: 'V3 大模型语音合成 + 声音复刻；HTTP 整段返回，延迟按整段算',
+  note: 'V3 大模型语音合成 + 声音复刻 + HTTP Chunked 低延迟真流式',
   capabilities: {
-    streaming: false,
+    streaming: true,
     clone: true,
     instruction: true,
     formats: ['mp3', 'ogg_opus', 'pcm']

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { extname, join } from 'node:path'
 import { mkdir, rm } from 'node:fs/promises'
+import type { TtsProvider } from '../../shared/types'
 import { getFfmpegPath } from '../live/stream/ffmpeg/bin'
 
 /**
@@ -23,9 +24,12 @@ export function isCloneReadyFormat(filePath: string): boolean {
   return ACCEPTED.has(sampleFormat(filePath))
 }
 
-export const CLONE_SAMPLE_DURATION: Record<'bailian' | 'volcano', { min: number; max: number; hint: string }> = {
+export const CLONE_SAMPLE_DURATION: Record<TtsProvider, { min: number; max: number; hint: string }> = {
   bailian: { min: 10, max: 60, hint: '10–20 秒干净人声最佳（≤60 秒、≥16kHz、无背景音乐）' },
-  volcano: { min: 14, max: 30, hint: '14–30 秒、wav/mp3 单声道、低噪声无背景音乐' }
+  volcano: { min: 14, max: 30, hint: '14–30 秒、wav/mp3 单声道、低噪声无背景音乐' },
+  minimax: { min: 10, max: 300, hint: '10 秒–5 分钟清晰人声（≤20MB，无背景音乐）' },
+  fish: { min: 10, max: 90, hint: '10–30 秒清晰人声最佳（≤90 秒，无背景音乐）' },
+  elevenlabs: { min: 10, max: 180, hint: '10 秒–3 分钟清晰人声（推荐 20–60 秒无伴奏干音）' }
 }
 
 function runFfmpegStderr(args: string[]): Promise<{ code: number; stderr: string }> {

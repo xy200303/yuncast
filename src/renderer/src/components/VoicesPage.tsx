@@ -849,6 +849,7 @@ function NewVoiceDialog({
 }) {
   const ttsConnections = useAppStore((s) => s.ttsConnections)
   const ttsProviders = useAppStore((s) => s.ttsProviders)
+  const fetchRemoteVoices = useAppStore((s) => s.fetchRemoteVoices)
   const openSettings = useAppStore((s) => s.openSettings)
   const catalog = flattenModelCatalog(ttsProviders)
   const readyConnections = ttsConnections.filter((item) => item.ready)
@@ -980,12 +981,12 @@ function NewVoiceDialog({
       toast.warning('先给音色起个名字')
       return
     }
-    if (provider === 'volcano' && !samplePath) {
+    if (provider !== 'bailian' && !samplePath) {
       toast.warning('请先选择或录制样本音频')
       return
     }
-    if (provider === 'bailian' && !sampleUrl.trim()) {
-      toast.warning('请先上传样本生成直链，或粘贴公网音频地址')
+    if (provider === 'bailian' && !sampleUrl.trim() && !samplePath) {
+      toast.warning('请先选择本地样本音频，或粘贴公网音频地址')
       return
     }
     setBusy(true)
@@ -1001,7 +1002,14 @@ function NewVoiceDialog({
       })
       .then((result) => {
         if (result.ok) {
-          toast.success('克隆任务已提交', { description: '完成后音色卡片会自动变为「就绪」' })
+          const isReady = result.voice?.status === 'ready'
+          toast.success(
+            isReady ? '声音克隆已完成，立即可用' : '克隆任务已提交',
+            { description: isReady ? `已加入音色库：${result.voice?.name ?? name}` : '完成后音色卡片会自动变为「就绪」' }
+          )
+          if (provider === 'minimax' || provider === 'fish' || provider === 'elevenlabs') {
+            void fetchRemoteVoices(connection.id)
+          }
           close()
           onDone()
         } else {
@@ -1013,8 +1021,14 @@ function NewVoiceDialog({
 
   const sampleRuleTip =
     provider === 'volcano'
-      ? '火山引擎要求 14–30 秒清晰单声道人声（无背景音乐）。提交后由火山异步训练，通常秒级完成；按后付费规则，首次正式合成转正计费，7 天未正式调用会清理。'
-      : '阿里云百炼建议 10–20 秒干净人声（10–60 秒内，采样率 ≥16kHz，无背景音乐）。百炼克隆即时生效且长期有效，绑定模型创建后不可更改。'
+      ? '火山引擎要求 14–30 秒清晰单声道人声（无背景音乐）。提交后异步训练，首次正式合成转正计费（¥130/音色），7 天未正式调用会清理。'
+      : provider === 'minimax'
+        ? 'MiniMax 支持本地样本直传、秒级同步复刻（10 秒–5 分钟清晰人声）。创建免费，首次合成时按官方标准扣 ¥9.9/音色，7 天未使用会自动清理。'
+        : provider === 'fish'
+          ? 'Fish Audio 支持本地样本直传即时克隆（10–30 秒清晰人声最佳），默认创建为账号私有（private）模型，秒级就绪。'
+          : provider === 'elevenlabs'
+            ? 'ElevenLabs 即时声音克隆（IVC）支持本地样本直传（推荐 20–60 秒无伴奏人声），秒级返回专属音色 ID。'
+            : '阿里云百炼建议 10–20 秒干净人声（≤60 秒，无背景音乐）。支持直接选择本地音频自动换链或手填 URL，复刻免费且即时生效。'
 
   const canSubmit =
     !busy &&
@@ -1022,7 +1036,7 @@ function NewVoiceDialog({
     Boolean(model) &&
     Boolean(name.trim()) &&
     authorized &&
-    (provider === 'volcano' ? Boolean(samplePath) : Boolean(sampleUrl.trim()))
+    (provider === 'bailian' ? Boolean(sampleUrl.trim() || samplePath) : Boolean(samplePath))
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
@@ -1084,7 +1098,7 @@ function NewVoiceDialog({
               <span className="text-amber-800 dark:text-amber-200">
                 {readyConnections.length === 0
                   ? '尚未配置语音合成服务'
-                  : '当前服务未勾选支持复刻的模型（如 CosyVoice / Qwen-Audio / Seed-ICL）'}
+                  : '当前服务未勾选支持复刻的模型'}
               </span>
               <Button
                 size="sm"

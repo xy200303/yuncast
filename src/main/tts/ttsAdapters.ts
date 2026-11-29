@@ -230,6 +230,130 @@ export async function synthesizeVolcanoAdapter(
   await writeFile(outPath, Buffer.concat(chunks))
 }
 
+/** 保证 16-bit PCM 流始终按偶数字节切块，避免跨网络包半采样错位白噪 */
+async function* streamRawBinaryPcm(
+  res: Response,
+  sampleRate: number
+): AsyncGenerator<{ pcm: Buffer; sampleRate: number }> {
+  if (!res.body) throw new Error('流式 TTS 无响应体')
+  const reader = res.body.getReader()
+  let carry: Buffer | null = null
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (!value || value.byteLength === 0) continue
+    let chunk = Buffer.from(value)
+    if (carry) {
+      chunk = Buffer.concat([carry, chunk])
+      carry = null
+    }
+    if (chunk.length < 2) {
+      carry = chunk
+      continue
+    }
+    if (chunk.length % 2 !== 0) {
+      carry = chunk.subarray(chunk.length - 1)
+      chunk = chunk.subarray(0, chunk.length - 1)
+    }
+    yield { pcm: chunk, sampleRate }
+  }
+}
+
+/** 火山 V3 HTTP Chunked NDJSON 真流式合成（24kHz s16le 单声道 PCM） */
+export async function* synthesizeVolcanoStreamAdapter(
+  text: string,
+  route: TtsRoute,
+  signal?: AbortSignal,
+  sectionId?: string
+): AsyncGenerator<{ pcm: Buffer; sampleRate: number }> {
+  const apiKey = String(route.connection.params.apiKey ?? '')
+  if (!apiKey) throw new Error('火山引擎接入缺 API Key：到设置 → 语音合成填 API Key')
+  const p = route.params
+  const sampleRate = 24000
+  const emotion = String(p.emotion ?? '').trim()
+  const pitch = asNumber(p.pitch, 0)
+  const instruction = route.model.instruction ? clampInstruction(p.instruction) : ''
+  const additions: Record<string, unknown> = {}
+  if (pitch !== 0) additions.post_process = { pitch }
+  if (route.model.instruction && instruction) additions.context_texts = [instruction]
+  if (String(p.model ?? '') === 'seed-tts-2.0-expressive') additions.use_tag_parser = true
+  if (sectionId && (route.modelId === 'seed-tts-2.0' || route.modelId === 'seed-icl-2.0')) {
+    additions.section_id = sectionId
+  }
+  const reqParams: Record<string, unknown> = {
+    text,
+    speaker: route.voice,
+    ...(typeof p.model === 'string' && p.model.trim() ? { model: p.model } : {}),
+    audio_params: {
+      format: 'pcm',
+      sample_rate: sampleRate,
+      speech_rate: asNumber(p.speech_rate, 0),
+      loudness_rate: asNumber(p.loudness_rate, 0),
+      ...(emotion ? { emotion, emotion_scale: asNumber(p.emotion_scale, 2.5) } : {})
+    },
+    ...(Object.keys(additions).length > 0 ? { additions: JSON.stringify(additions) } : {})
+  }
+  const res = await fetch(VOLCANO_V3_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Api-Key': apiKey,
+      'X-Api-Resource-Id': route.modelId,
+      'X-Api-Request-Id': randomUUID()
+    },
+    body: JSON.stringify({ user: { uid: 'yuncast' }, req_params: reqParams }),
+    signal: combinedSignal(signal)
+  })
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    throw new Error(`火山流式 TTS 请求失败 ${res.status}: ${body.slice(0, 200)}`)
+  }
+  if (!res.body) throw new Error('火山流式 TTS 无响应体')
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let carry: Buffer | null = null
+  const emitPcm = (rawBuf: Buffer): Buffer | null => {
+    let chunk = carry ? Buffer.concat([carry, rawBuf]) : rawBuf
+    carry = null
+    if (chunk.length < 2) {
+      carry = chunk
+      return null
+    }
+    if (chunk.length % 2 !== 0) {
+      carry = chunk.subarray(chunk.length - 1)
+      chunk = chunk.subarray(0, chunk.length - 1)
+    }
+    return chunk
+  }
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split(/\r?\n/)
+    buffer = lines.pop() ?? ''
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      let frame: { code?: number; message?: string; data?: string }
+      try {
+        frame = JSON.parse(trimmed)
+      } catch {
+        continue
+      }
+      if (frame.code === 0 && frame.data) {
+        const pcm = emitPcm(Buffer.from(frame.data, 'base64'))
+        if (pcm) yield { pcm, sampleRate }
+      } else if (frame.code === VOLCANO_V3_END_CODE) {
+        return
+      } else if (frame.code !== undefined && frame.code !== 0) {
+        throw new Error(`火山流式 TTS 合成失败: code=${frame.code} ${frame.message ?? ''}`)
+      }
+    }
+  }
+}
+
 export async function* synthesizeBailianStreamAdapter(
   sendText: string,
   route: TtsRoute,
@@ -332,7 +456,7 @@ export async function synthesizeBailianAdapter(
   await writeFile(outPath, Buffer.from(await audioRes.arrayBuffer()))
 }
 
-function minimaxBaseUrl(params: Record<string, string | number | boolean>): string {
+export function minimaxBaseUrl(params: Record<string, string | number | boolean>): string {
   const custom = String(params.baseUrl ?? '').trim()
   if (custom) return custom.replace(/\/+$/, '')
   return String(params.region ?? 'cn').trim() === 'intl'
@@ -398,9 +522,132 @@ export async function synthesizeMiniMaxAdapter(
   await writeFile(outPath, Buffer.from(hex, 'hex'))
 }
 
-function fishBaseUrl(params: Record<string, string | number | boolean>): string {
+export function fishBaseUrl(params: Record<string, string | number | boolean>): string {
   const custom = String(params.baseUrl ?? '').trim()
   return (custom || 'https://api.fish.audio').replace(/\/+$/, '')
+}
+
+/** MiniMax t2a_v2 SSE 真流式合成（24kHz s16le 单声道 PCM，exclude_aggregated_audio 防末包重复） */
+export async function* synthesizeMiniMaxStreamAdapter(
+  text: string,
+  route: TtsRoute,
+  signal?: AbortSignal
+): AsyncGenerator<{ pcm: Buffer; sampleRate: number }> {
+  const apiKey = String(route.connection.params.apiKey ?? '').trim()
+  if (!apiKey) throw new Error('MiniMax 接入缺 API Key：到设置 → 语音合成填 API Key')
+  const base = minimaxBaseUrl(route.connection.params)
+  const emotion = String(route.params.emotion ?? '').trim()
+  const languageBoost = String(route.params.language_boost ?? '').trim() || 'auto'
+  const sampleRate = 24000
+  const res = await fetch(`${base}/v1/t2a_v2`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`
+    },
+    body: JSON.stringify({
+      model: route.modelId,
+      text,
+      stream: true,
+      stream_options: { exclude_aggregated_audio: true },
+      output_format: 'hex',
+      language_boost: languageBoost,
+      voice_setting: {
+        voice_id: route.voice,
+        speed: asNumber(route.params.rate, 1),
+        vol: asNumber(route.params.vol, 1),
+        pitch: Math.round(asNumber(route.params.pitch, 0)),
+        ...(emotion ? { emotion } : {})
+      },
+      audio_setting: {
+        sample_rate: sampleRate,
+        format: 'pcm',
+        channel: 1
+      }
+    }),
+    signal: combinedSignal(signal)
+  })
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    throw new Error(`MiniMax 流式 TTS 请求失败 ${res.status}: ${body.slice(0, 200)}`)
+  }
+  if (!res.body) throw new Error('MiniMax 流式 TTS 无响应体')
+
+  const sep = /\r?\n\r?\n/
+  const brk = /\r?\n/
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const blocks = buffer.split(sep)
+    buffer = blocks.pop() ?? ''
+    for (const block of blocks) {
+      for (const line of block.split(brk)) {
+        const trimmed = line.trim()
+        if (!trimmed.startsWith('data:')) continue
+        const payload = trimmed.slice(5).trim()
+        if (!payload || payload === '[DONE]') continue
+        let frame: {
+          data?: { audio?: string; status?: number }
+          base_resp?: { status_code?: number; status_msg?: string }
+        }
+        try {
+          frame = JSON.parse(payload)
+        } catch {
+          continue
+        }
+        const statusCode = frame.base_resp?.status_code
+        if (statusCode !== undefined && statusCode !== 0) {
+          throw new Error(`MiniMax 流式 TTS 返回错误 (${statusCode})：${frame.base_resp?.status_msg ?? ''}`)
+        }
+        const hex = frame.data?.audio
+        if (hex && frame.data?.status !== 2) {
+          const buf = Buffer.from(hex, 'hex')
+          const evenLen = buf.length & ~1
+          if (evenLen > 0) yield { pcm: buf.subarray(0, evenLen), sampleRate }
+        }
+      }
+    }
+  }
+}
+
+/** Fish Audio /v1/tts PCM 真流式合成（24kHz s16le 单声道 PCM，balanced 低延迟模式） */
+export async function* synthesizeFishStreamAdapter(
+  text: string,
+  route: TtsRoute,
+  signal?: AbortSignal
+): AsyncGenerator<{ pcm: Buffer; sampleRate: number }> {
+  const apiKey = String(route.connection.params.apiKey ?? '').trim()
+  if (!apiKey) throw new Error('Fish Audio 接入缺 API Key：到设置 → 语音合成填 API Key')
+  const base = fishBaseUrl(route.connection.params)
+  const sampleRate = 24000
+  const res = await fetch(`${base}/v1/tts`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+      model: route.modelId
+    },
+    body: JSON.stringify({
+      text,
+      reference_id: route.voice,
+      format: 'pcm',
+      sample_rate: sampleRate,
+      latency: String(route.params.latency ?? '').trim() || 'balanced',
+      temperature: asNumber(route.params.temperature, 0.7),
+      top_p: asNumber(route.params.top_p, 0.7),
+      prosody: { speed: asNumber(route.params.rate, 1) }
+    }),
+    signal: combinedSignal(signal)
+  })
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    throw new Error(`Fish Audio 流式请求失败 ${res.status}: ${body.slice(0, 200)}`)
+  }
+  yield* streamRawBinaryPcm(res, sampleRate)
 }
 
 export async function synthesizeFishAdapter(
@@ -424,6 +671,7 @@ export async function synthesizeFishAdapter(
       text,
       reference_id: route.voice,
       format,
+      latency: String(route.params.latency ?? '').trim() || 'normal',
       temperature: asNumber(route.params.temperature, 0.7),
       top_p: asNumber(route.params.top_p, 0.7),
       prosody: {
@@ -442,9 +690,45 @@ export async function synthesizeFishAdapter(
   await writeFile(outPath, buf)
 }
 
-function elevenLabsBaseUrl(params: Record<string, string | number | boolean>): string {
+export function elevenLabsBaseUrl(params: Record<string, string | number | boolean>): string {
   const custom = String(params.baseUrl ?? '').trim()
   return (custom || 'https://api.elevenlabs.io').replace(/\/+$/, '')
+}
+
+/** ElevenLabs /v1/text-to-speech/{voice}/stream?output_format=pcm_24000 真流式合成 */
+export async function* synthesizeElevenLabsStreamAdapter(
+  text: string,
+  route: TtsRoute,
+  signal?: AbortSignal
+): AsyncGenerator<{ pcm: Buffer; sampleRate: number }> {
+  const apiKey = String(route.connection.params.apiKey ?? '').trim()
+  if (!apiKey) throw new Error('ElevenLabs 接入缺 API Key：到设置 → 语音合成填 API Key')
+  const base = elevenLabsBaseUrl(route.connection.params)
+  const sampleRate = 24000
+  const url = `${base}/v1/text-to-speech/${encodeURIComponent(route.voice)}/stream?output_format=pcm_24000`
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'xi-api-key': apiKey
+    },
+    body: JSON.stringify({
+      text,
+      model_id: route.modelId,
+      voice_settings: {
+        stability: asNumber(route.params.stability, 0.5),
+        similarity_boost: asNumber(route.params.similarity_boost, 0.75),
+        style: asNumber(route.params.style, 0),
+        speed: asNumber(route.params.rate, 1)
+      }
+    }),
+    signal: combinedSignal(signal)
+  })
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '')
+    throw new Error(`ElevenLabs 流式请求失败 ${res.status}: ${errText.slice(0, 200)}`)
+  }
+  yield* streamRawBinaryPcm(res, sampleRate)
 }
 
 export async function synthesizeElevenLabsAdapter(

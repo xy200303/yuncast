@@ -79,25 +79,41 @@ const models: TtsModelSpec[] = [
   {
     id: 'eleven_v3',
     label: 'Eleven v3',
-    note: '旗舰表现力模型，支持括号情感/笑声标签与极致拟人演绎',
+    note: '旗舰表现力模型，支持即时声音克隆（IVC）、PCM 真流式与括号情感/笑声标签',
     kind: 'tts',
+    streaming: true,
     inlineTags: true,
+    cloneTarget: true,
     params: ELEVENLABS_PARAMS,
     voices: STARTER_VOICES
   },
   {
     id: 'eleven_flash_v2_5',
     label: 'Eleven Flash v2.5',
-    note: '超低延迟（~75ms），支持 32+ 语种，适合实时互动与低成本批量配音',
+    note: '超低延迟（~75ms），支持 32+ 语种、即时声音克隆与实时互动流式播报',
     kind: 'tts',
+    streaming: true,
+    cloneTarget: true,
+    params: ELEVENLABS_PARAMS,
+    voices: STARTER_VOICES
+  },
+  {
+    id: 'eleven_turbo_v2_5',
+    label: 'Eleven Turbo v2.5',
+    note: '高音质与低延迟均衡版，支持 32+ 语种、即时声音克隆与跨段上下文衔接',
+    kind: 'tts',
+    streaming: true,
+    cloneTarget: true,
     params: ELEVENLABS_PARAMS,
     voices: STARTER_VOICES
   },
   {
     id: 'eleven_multilingual_v2',
     label: 'Eleven Multilingual v2',
-    note: '多语种稳定经典版，情感连贯自然',
+    note: '多语种稳定经典版，情感连贯自然，支持即时声音克隆',
     kind: 'tts',
+    streaming: true,
+    cloneTarget: true,
     params: ELEVENLABS_PARAMS,
     voices: STARTER_VOICES
   }
@@ -107,11 +123,11 @@ export const elevenlabsTtsProvider: TtsProviderManifest = {
   id: 'elevenlabs',
   label: TTS_PROVIDER_SHORT.elevenlabs,
   icon: 'elevenlabs',
-  note: '全球多语种表现力标杆，支持实时同步账号全部音色与克隆声音',
+  note: '全球多语种表现力标杆，支持即时声音克隆（IVC）、PCM 真流式与跨段韵律衔接',
   supportsDynamicVoices: true,
   capabilities: {
-    streaming: false,
-    clone: false,
+    streaming: true,
+    clone: true,
     instruction: false,
     formats: ['mp3', 'pcm']
   },

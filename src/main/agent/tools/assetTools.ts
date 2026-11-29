@@ -402,8 +402,8 @@ export const voiceTools = [
       name: Type.String({ description: '新音色名称' }),
       connectionId: Type.String({ description: '用哪条语音合成接入的凭据克隆（tts_connections 或系统状态工具拿）' }),
       model: Type.String({ description: '克隆目标模型 id（该接入下支持复刻的模型，如火山 seed-icl 系）' }),
-      samplePath: Type.Optional(Type.String({ description: '本地样本路径（支持 mp3/wav/m4a/mp4，视频自动提取人声转 mp3；火山必填）' })),
-      sampleUrl: Type.Optional(Type.String({ description: '公网可访问的样本地址（百炼必填）' })),
+      samplePath: Type.Optional(Type.String({ description: '本地样本路径（支持 mp3/wav/m4a/mp4，视频自动提取人声转 mp3；火山/MiniMax/Fish/ElevenLabs/百炼均支持）' })),
+      sampleUrl: Type.Optional(Type.String({ description: '公网可访问的样本地址（百炼可选直传 URL；不传时自动将 samplePath 转为临时直链）' })),
       authorized: Type.Boolean({ description: '已确认获得录音人授权 = true，否则拒绝' }),
       confirmed: Type.Optional(Type.Boolean({ description: '导演已确认 = true；不传 = 先发确认卡（仅内置主播侧）' }))
     }),

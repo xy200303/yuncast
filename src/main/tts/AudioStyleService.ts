@@ -2,9 +2,11 @@
  * 音频风格解析（百炼 Qwen-Omni）：单次多模态请求提取表演指令、逐字转写、口癖节奏与语速建议。
  * 凭据复用「阿里云百炼」语音合成接入的 apiKey；本地文件经 TempUploadService 换临时公网直链。
  */
+import { readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import type { StorageService } from '../db/StorageService'
 import type { TempUploadService } from './TempUpload'
-import { inspectCloneSample } from '../audio/sampleAudio'
+import { ensureCloneSample, inspectCloneSample } from '../audio/sampleAudio'
 import { friendlyError } from '../system/errorTranslate'
 
 const MULTIMODAL_URL =
@@ -84,7 +86,28 @@ export class AudioStyleService {
       const key = String(this.storage.ttsConnectionGet(c.id)?.params.apiKey ?? '').trim()
       if (key) return key
     }
+    // 兜底复用「通义千问」语言模型接入的 DashScope API Key（非 Coding Plan 专用端点时通用）
+    for (const llm of this.storage.connectionList()) {
+      if (llm.providerId !== 'qwen') continue
+      const base = String(llm.params.baseUrl ?? '').trim()
+      if (base.includes('coding')) continue
+      const key = String(llm.params.apiKey ?? '').trim()
+      if (key) return key
+    }
     return ''
+  }
+
+  private googleGeminiAuth(): { apiKey: string; baseUrl: string; model: string } | null {
+    for (const llm of this.storage.connectionList()) {
+      if (llm.providerId !== 'google') continue
+      const apiKey = String(llm.params.apiKey ?? '').trim()
+      if (!apiKey) continue
+      const rawBase = String(llm.params.baseUrl ?? '').trim().replace(/\/openai\/?$/, '').replace(/\/+$/, '')
+      const baseUrl = rawBase || 'https://generativelanguage.googleapis.com/v1beta'
+      const model = llm.models.find((m) => /gemini/i.test(m)) || 'gemini-2.5-flash'
+      return { apiKey, baseUrl, model }
+    }
+    return null
   }
 
   private async resolveSampleUrl(input: { samplePath?: string; sampleUrl?: string }): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
@@ -96,14 +119,70 @@ export class AudioStyleService {
     return up.ok && up.url ? { ok: true, url: up.url } : { ok: false, error: up.error ?? '上传临时公网音频链接失败' }
   }
 
+  private async callGeminiAudio(
+    auth: { apiKey: string; baseUrl: string; model: string },
+    input: { samplePath?: string; sampleUrl?: string },
+    prompt: string
+  ): Promise<{ ok: true; text: string; model: string; sampleUrl?: string } | { ok: false; error: string; model: string }> {
+    let cleanupPath = ''
+    try {
+      let audioBytes: Buffer
+      const localPath = input.samplePath?.trim() ?? ''
+      if (localPath) {
+        const prepared = await ensureCloneSample(localPath, tmpdir())
+        if (!prepared.ok || !prepared.path) {
+          return { ok: false, model: auth.model, error: prepared.error ?? '音频预处理失败' }
+        }
+        if (prepared.converted) cleanupPath = prepared.path
+        audioBytes = await readFile(prepared.path)
+      } else if (input.sampleUrl?.trim()) {
+        const dl = await fetch(input.sampleUrl.trim(), { signal: AbortSignal.timeout(30_000) })
+        if (!dl.ok) return { ok: false, model: auth.model, error: `下载参考音频失败 ${dl.status}` }
+        audioBytes = Buffer.from(await dl.arrayBuffer())
+      } else {
+        return { ok: false, model: auth.model, error: '未提供本地音频文件或音频链接' }
+      }
+
+      const url = `${auth.baseUrl}/models/${encodeURIComponent(auth.model)}:generateContent?key=${encodeURIComponent(auth.apiKey)}`
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { inlineData: { mimeType: 'audio/mp3', data: audioBytes.toString('base64') } },
+                { text: prompt }
+              ]
+            }
+          ],
+          generationConfig: { temperature: 0.2 }
+        }),
+        signal: AbortSignal.timeout(90_000)
+      })
+      const raw = await res.text()
+      if (!res.ok) return { ok: false, model: auth.model, error: `Gemini 音频解析失败 ${res.status}: ${raw.slice(0, 180)}` }
+      const data = JSON.parse(raw) as { candidates?: { content?: { parts?: { text?: string }[] } }[] }
+      const text = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('').trim()
+      return { ok: true, text, model: auth.model, sampleUrl: input.sampleUrl }
+    } catch (error) {
+      return { ok: false, model: auth.model, error: friendlyError(error) }
+    } finally {
+      if (cleanupPath) await rm(cleanupPath, { force: true }).catch(() => undefined)
+    }
+  }
+
   private async callOmni(
     input: { samplePath?: string; sampleUrl?: string; model?: string },
     prompt: string
-  ): Promise<{ ok: true; text: string; model: string; sampleUrl: string } | { ok: false; error: string; model: string; sampleUrl?: string }> {
+  ): Promise<{ ok: true; text: string; model: string; sampleUrl?: string } | { ok: false; error: string; model: string; sampleUrl?: string }> {
     const model = input.model?.trim() || this.storage.getConfig().audioStyle.model || DEFAULT_MODEL
     const apiKey = this.bailianKey()
     if (!apiKey) {
-      return { ok: false, model, error: '需要先配置一条「阿里云百炼」语音合成接入并填好 API Key，才能解析参考音频风格' }
+      const gemini = this.googleGeminiAuth()
+      if (gemini) return this.callGeminiAudio(gemini, input, prompt)
+      return { ok: false, model, error: '需要先配置「阿里云百炼 / 通义千问」或「Google Gemini」API Key，才能解析参考音频风格' }
     }
     const urlRes = await this.resolveSampleUrl(input)
     if (!urlRes.ok) return { ok: false, model, error: urlRes.error }

@@ -399,7 +399,8 @@ if (!single) {
         const started = await request.started
         if (started.ok) await request.done
         return started
-      }
+      },
+      tempUpload
     )
     agent.getVoices = () => voiceSvc
 

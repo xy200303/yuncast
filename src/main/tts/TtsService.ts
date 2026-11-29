@@ -64,9 +64,13 @@ import {
   synthesizeBailianAdapter,
   synthesizeBailianStreamAdapter,
   synthesizeElevenLabsAdapter,
+  synthesizeElevenLabsStreamAdapter,
   synthesizeFishAdapter,
+  synthesizeFishStreamAdapter,
   synthesizeMiniMaxAdapter,
+  synthesizeMiniMaxStreamAdapter,
   synthesizeVolcanoAdapter,
+  synthesizeVolcanoStreamAdapter,
   type TtsRoute
 } from './ttsAdapters'
 
@@ -463,7 +467,7 @@ export class TtsService {
       String(route.params.model ?? '') === 'seed-tts-2.0-expressive'
     ) {
       target = 'volcano-cot'
-    } else if (route.model.inlineTags === true) {
+    } else if (route.provider === 'bailian' && route.model.inlineTags === true) {
       target = 'bailian-brackets'
     } else if (route.provider === 'minimax') {
       target = 'minimax'
@@ -731,8 +735,8 @@ export class TtsService {
   }
 
 
-  /** 百炼 Qwen-TTS 真流式合成委托（完成后记入用量统计） */
-  async *synthesizeBailianStream(
+  /** 五大服务商统一真流式合成入口（自动套用本场发音词典、五端演法标签编译与完成用量统计） */
+  async *synthesizeStream(
     text: string,
     voiceId?: string,
     signal?: AbortSignal,
@@ -740,13 +744,29 @@ export class TtsService {
     programId?: string
   ): AsyncGenerator<{ pcm: Buffer; sampleRate: number }> {
     const route = this.withPerformance(this.route(voiceId), perf, programId)
-    const sendText = this.markupFor(route, text)
+    const lexicon = programId ? this.storage.sessionConfigLatest(programId)?.pronunciationDict : undefined
+    const cleaned = toSpeechText(text, lexicon)
+    const sendText = this.markupFor(route, cleaned)
     let completed = false
     try {
-      yield* synthesizeBailianStreamAdapter(sendText, route, signal)
+      if (route.provider === 'bailian') {
+        yield* synthesizeBailianStreamAdapter(sendText, route, signal)
+      } else if (route.provider === 'minimax') {
+        yield* synthesizeMiniMaxStreamAdapter(sendText, route, signal)
+      } else if (route.provider === 'fish') {
+        yield* synthesizeFishStreamAdapter(sendText, route, signal)
+      } else if (route.provider === 'elevenlabs') {
+        yield* synthesizeElevenLabsStreamAdapter(sendText, route, signal)
+      } else {
+        const sectionId = programId ? this.sectionIdFor(programId) : undefined
+        yield* synthesizeVolcanoStreamAdapter(sendText, route, signal, sectionId)
+      }
       completed = true
     } finally {
-      if (completed) this.recordSynthesis(route, sendText.length, programId)
+      if (completed) {
+        this.rememberSpokenTail(programId, sendText)
+        this.recordSynthesis(route, sendText.length, programId)
+      }
     }
   }
 

@@ -78,6 +78,16 @@ const QWEN3_TTS_PARAMS: ParamSpec[] = [
 
 const models: TtsModelSpec[] = [
   {
+    id: 'qwen3-tts-instruct-flash',
+    label: 'Qwen3-TTS Instruct Flash',
+    note: '无需业务空间 ID；指令控制增强版，支持自然语言细粒度语气/情感演法与 SSE 真流式',
+    kind: 'tts',
+    streaming: true,
+    instruction: true,
+    params: QWEN3_TTS_PARAMS,
+    voices: qwen3TtsFlashVoices
+  },
+  {
     id: 'qwen3-tts-flash',
     label: 'Qwen3-TTS Flash',
     note: '无需业务空间 ID；低延迟多语种/方言语音合成，支持自然语言语气指令',

@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
  *
  * 版本走 `PRAGMA user_version`：版本不一致直接拒绝打开；结构只有当前形态一份，不做迁移。
  */
-export const PROJECT_SCHEMA_VERSION = 9
+export const PROJECT_SCHEMA_VERSION = 10
 
 export type ProjectMeta = {
   id: string
@@ -60,7 +60,6 @@ const CONTENT_DDL = `
     voice_id TEXT NOT NULL DEFAULT '',
     synth_voice TEXT NOT NULL DEFAULT '',
     audio_path TEXT,
-    rendered TEXT,
     status TEXT NOT NULL DEFAULT 'pending',
     error TEXT,
     source TEXT NOT NULL DEFAULT 'initial',
@@ -141,26 +140,6 @@ const CONTENT_DDL = `
     payload TEXT NOT NULL,
     PRIMARY KEY (script_id, entry_id)
   );
-
-  CREATE TABLE IF NOT EXISTS viewer_profiles (
-    name TEXT PRIMARY KEY,
-    interactions INTEGER NOT NULL DEFAULT 0,
-    asks TEXT NOT NULL DEFAULT '[]',
-    tags TEXT NOT NULL DEFAULT '[]',
-    notes TEXT NOT NULL DEFAULT '[]',
-    first_seen_at INTEGER NOT NULL,
-    last_seen_at INTEGER NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS event_log (
-    id TEXT PRIMARY KEY,
-    type TEXT NOT NULL,
-    source TEXT NOT NULL,
-    payload TEXT NOT NULL DEFAULT '{}',
-    ts INTEGER NOT NULL,
-    script_id TEXT
-  );
-  CREATE INDEX IF NOT EXISTS event_log_ts ON event_log(ts);
 `
 
 /** 素材与附件（知识库）：跨版本都保留的两张表 */

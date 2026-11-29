@@ -4,6 +4,7 @@ import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
 import { app } from 'electron'
 import type {
+  DraftUnit,
   ProgramExportFormat,
   ProgramExportOptions,
   ProgramExportPlan,
@@ -12,7 +13,8 @@ import type {
   SessionExportOptions,
   SessionExportResult
 } from '../../shared/types'
-import { listAudioUnits, type AudioUnit } from './programUnits'
+import { stripSpeechTags } from '../../shared/speechTags'
+import { orderedDraftUnits } from './programUnits'
 import { getFfmpegPath } from './stream/ffmpeg/bin'
 import type { StorageService } from './StorageService'
 import type { ScriptService } from './ScriptService'
@@ -22,33 +24,44 @@ const ILLEGAL_CHARS = /[\\/:*?"<>|]/g
 
 const DEFAULT_TEMPLATE = '{节目名}-{序号}-{段标题}'
 
-/** 响度归一（一遍法 loudnorm；第一版不做两遍法 True Peak，docs/10 §8.3） */
+/** 响度归一（一遍法 loudnorm；导出成品用） */
 const LOUDNORM_FILTER = 'loudnorm=I=-16:TP=-1.5:LRA=11'
 
-/** 单元可导出：ready + 指纹一致 + 文件真实存在（外部音频被移走按缺算，不静默跳过） */
-function exportable(unit: AudioUnit): boolean {
-  const rendered = unit.rendered
-  return (
-    rendered?.status === 'ready' &&
-    rendered.sourceFingerprint === unit.fingerprint &&
-    existsSync(rendered.audioPath)
-  )
+interface ExportItem {
+  id: string
+  title: string
+  audioPath: string | null
+  status: DraftUnit['status']
+  error?: string
+  text: string
 }
 
-/** 缺音频原因（中文，缺章清单与错误反馈共用口径） */
-function missingReason(unit: AudioUnit): string {
-  const rendered = unit.rendered
-  if (!rendered) return '还没合成'
-  if (rendered.status === 'synthesizing') return '合成中'
-  if (rendered.status === 'failed') return rendered.error || '合成失败'
-  if (rendered.status === 'ready' && rendered.sourceFingerprint !== unit.fingerprint) {
-    return '文稿已修改，音频与当前文稿不一致（需重新合成）'
+function toExportItem(unit: DraftUnit): ExportItem {
+  const plain = stripSpeechTags(unit.text).replace(/\s+/g, ' ').trim()
+  const title = plain.length > 20 ? `${plain.slice(0, 20)}…` : plain || unit.id
+  return {
+    id: unit.id,
+    title,
+    audioPath: unit.audioPath,
+    status: unit.status,
+    error: unit.error,
+    text: unit.text
   }
-  if (rendered.status === 'stale') return '文稿已修改，音频与当前文稿不一致（需重新合成）'
-  if (rendered.status === 'ready' && !existsSync(rendered.audioPath)) {
+}
+
+/** 段落可导出：status=ready 且音频文件真实存在 */
+function exportable(unit: ExportItem): boolean {
+  return unit.status === 'ready' && Boolean(unit.audioPath) && existsSync(unit.audioPath!)
+}
+
+/** 缺音频原因（中文，缺段清单与错误反馈共用口径） */
+function missingReason(unit: ExportItem): string {
+  if (unit.status === 'synthesizing') return '合成中'
+  if (unit.status === 'failed') return unit.error || '合成失败'
+  if (unit.status === 'ready' && (!unit.audioPath || !existsSync(unit.audioPath))) {
     return '音频文件不存在（可能被移动或清理）'
   }
-  return '还没合成'
+  return '还没配音'
 }
 
 /** 过滤非法字符并收敛空白；空了给兜底名 */
@@ -89,12 +102,8 @@ export class ExportService {
   describeExportPlan(programId: string): ProgramExportPlan {
     const program = this.storage.programList().find((p) => p.id === programId) ?? null
     if (!program) return { ok: false, error: '剧本不存在' }
-    const session = this.storage.sessionConfigLatest(programId)
-    if (session?.synthMode !== 'pre') {
-      return { ok: false, error: '边播边合/即时生成的音频没有节目级预制文件可导出；只有预合成档支持导出' }
-    }
     const script = this.script.getScript(program.id)
-    const units = listAudioUnits(program, script, this.storage.draftUnitList(programId), session)
+    const units = orderedDraftUnits(script, this.storage.draftUnitList(programId)).map(toExportItem)
     if (units.length === 0) return { ok: false, error: '节目还没有文稿，没有可导出的音频' }
     const missing: { title: string; reason: string }[] = []
     let totalBytes = 0
@@ -104,7 +113,7 @@ export class ExportService {
         continue
       }
       try {
-        totalBytes += statSync(unit.rendered!.audioPath).size
+        totalBytes += statSync(unit.audioPath!).size
       } catch {
         missing.push({ title: unit.title, reason: '音频文件不存在（可能被移动或清理）' })
       }
@@ -112,34 +121,28 @@ export class ExportService {
     return { ok: true, total: units.length, ready: units.length - missing.length, missing, totalBytes }
   }
 
-  /** 导出主流程：校验 → 逐单元转码/拷贝（或进临时目录再合并）→ 结束校验 → 清理临时文件 */
+  /** 导出主流程：校验 → 逐段转码/拷贝（或进临时目录再合并）→ 结束校验 → 清理临时文件 */
   async export(options: ProgramExportOptions): Promise<ProgramExportResult> {
     if (this.running) return { ok: false, error: '已有导出任务在进行，等它完成或先取消' }
     const program = this.storage.programList().find((p) => p.id === options.programId) ?? null
     if (!program) return { ok: false, error: '剧本不存在' }
-    const session = this.storage.sessionConfigLatest(program.id)
-    if (session?.synthMode !== 'pre') {
-      return { ok: false, error: '边播边合/即时生成的音频没有节目级预制文件可导出；只有预合成档支持导出' }
-    }
     const script = this.script.getScript(program.id)
-    const allUnits = listAudioUnits(program, script, this.storage.draftUnitList(program.id), session)
+    const allUnits = orderedDraftUnits(script, this.storage.draftUnitList(program.id)).map(toExportItem)
     if (allUnits.length === 0) return { ok: false, error: '节目还没有文稿，没有可导出的音频' }
 
-    // 缺音频默认阻断并列出缺哪些；显式「仅导出已完成部分」才放行（§15.5/§15.17，不静默跳过）
     const missing = allUnits.filter((unit) => !exportable(unit))
     if (missing.length > 0 && !options.onlyReady) {
       return {
         ok: false,
         error:
-          `还有 ${missing.length} 个单元缺音频：\n` +
+          `还有 ${missing.length} 段缺音频：\n` +
           missing.map((unit) => `- ${unit.title}（${missingReason(unit)}）`).join('\n') +
-          '\n补齐合成，或勾选「仅导出已完成部分」'
+          '\n先补齐配音，或勾选「仅导出已完成部分」'
       }
     }
     const units = allUnits.filter((unit) => exportable(unit))
-    if (units.length === 0) return { ok: false, error: '没有已完成可导出的单元' }
+    if (units.length === 0) return { ok: false, error: '没有已配音可导出的段落' }
 
-    // 输出目录：空 = Agent 路径的默认目录（UI 路径由 IPC 层先弹目录选择框，传进来的必然非空）
     const outputDir = options.outputDir.trim() || this.defaultOutputDir(program.name)
     try {
       await mkdir(outputDir, { recursive: true })
@@ -150,11 +153,10 @@ export class ExportService {
       return { ok: false, error: `输出目录不可写：${outputDir}（换个目录，或检查磁盘权限）` }
     }
 
-    // 磁盘空间预估：源总大小 ×系数（分章≈成品一份；合并≈临时转码一份+成品一份）
     let totalBytes = 0
     for (const unit of units) {
       try {
-        totalBytes += statSync(unit.rendered!.audioPath).size
+        totalBytes += statSync(unit.audioPath!).size
       } catch {
         return { ok: false, error: `音频文件不存在（可能刚被移动）：${unit.title}` }
       }
@@ -172,21 +174,19 @@ export class ExportService {
         }
       }
     } catch {
-      // statfs 不可用的平台跳过预检（写失败时 ffmpeg/拷贝会报明确错误）
+      // statfs 不可用的平台跳过预检
     }
 
-    // 导出期间源音频被重新合成的检测（§15.17）：记录各单元指纹 + 文件 mtime，结束时校验
     const snapshot = new Map(
       units.map((unit) => [
         unit.id,
-        { fingerprint: unit.fingerprint, mtimeMs: statSync(unit.rendered!.audioPath).mtimeMs }
+        { text: unit.text, mtimeMs: statSync(unit.audioPath!).mtimeMs }
       ])
     )
 
     const task = { cancelled: false, procs: new Set<ChildProcess>() }
     this.running = task
     const files: string[] = []
-    // 合并导出的临时文件放输出目录下 .export-tmp-*：成功/失败/取消都清理
     const tmpDir =
       options.mode === 'merged'
         ? join(outputDir, `.export-tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
@@ -195,11 +195,9 @@ export class ExportService {
     try {
       if (tmpDir) await mkdir(tmpDir, { recursive: true })
       const total = units.length
-      // 2 路并行转码：ffmpeg 是 CPU 活，双 worker 接近翻倍；merged 模式临时文件按序号命名，合并顺序不变
       const produced: (string | null)[] = new Array<string | null>(total).fill(null)
-      // 分章模式文件名占位登记：两个 worker 同时算 uniquePath 可能撞名（existsSync 之间有空窗）
       const reserved = new Set<string>()
-      const reservePath = (index: number, unit: AudioUnit): string => {
+      const reservePath = (index: number, unit: ExportItem): string => {
         const base =
           this.applyTemplate(options.fileNameTemplate || DEFAULT_TEMPLATE, program.name, index, unit) +
           '.' +
@@ -223,8 +221,7 @@ export class ExportService {
           if (i >= total) return
           const unit = units[i]
           emit({ programId: program.id, status: 'running', current: completed + 1, total, title: unit.title })
-          // 导出中途外部音频被移走：逐单元再查一次，不静默跳过
-          if (!existsSync(unit.rendered!.audioPath)) {
+          if (!unit.audioPath || !existsSync(unit.audioPath)) {
             firstError = new Error(`「${unit.title}」的音频文件在导出过程中不见了（可能被移动或清理），已中止`)
             return
           }
@@ -232,7 +229,7 @@ export class ExportService {
             ? join(tmpDir, `${String(i).padStart(3, '0')}.${options.format}`)
             : reservePath(i, unit)
           try {
-            await this.processUnit(task, unit.rendered!.audioPath, dest, options.format, options.loudness)
+            await this.processUnit(task, unit.audioPath, dest, options.format, options.loudness)
           } catch (error) {
             if (!firstError) firstError = error
             return
@@ -264,20 +261,19 @@ export class ExportService {
         files.push(merged)
       }
 
-      // 结束校验：指纹或 mtime 变了 → 警告但不算失败（结果可能混着新旧音频）
       const staleHits: string[] = []
-      const freshUnits = listAudioUnits(program, this.script.getScript(program.id), this.storage.draftUnitList(program.id), session)
+      const freshUnits = orderedDraftUnits(this.script.getScript(program.id), this.storage.draftUnitList(program.id)).map(toExportItem)
       const freshById = new Map(freshUnits.map((unit) => [unit.id, unit]))
       for (const unit of units) {
         const before = snapshot.get(unit.id)!
         const after = freshById.get(unit.id)
         const mtimeChanged =
-          existsSync(unit.rendered!.audioPath) && statSync(unit.rendered!.audioPath).mtimeMs !== before.mtimeMs
-        if (!after || after.fingerprint !== before.fingerprint || mtimeChanged) staleHits.push(unit.title)
+          Boolean(unit.audioPath) && existsSync(unit.audioPath!) && statSync(unit.audioPath!).mtimeMs !== before.mtimeMs
+        if (!after || after.text !== before.text || mtimeChanged) staleHits.push(unit.title)
       }
       const warning =
         staleHits.length > 0
-          ? `导出期间有 ${staleHits.length} 个单元的音频被更新（${staleHits.slice(0, 3).join('、')}${staleHits.length > 3 ? ' 等' : ''}），结果可能不一致，建议重新导出`
+          ? `导出期间有 ${staleHits.length} 段的音频被更新（${staleHits.slice(0, 3).join('、')}${staleHits.length > 3 ? ' 等' : ''}），结果可能不一致，建议重新导出`
           : undefined
       emit({ programId: program.id, status: 'done', current: total, total, title: '' })
       return { ok: true, outputDir, files, warning }
@@ -426,7 +422,7 @@ export class ExportService {
   }
 
   /** 文件名模板替换：{节目名} {序号}（两位） {段标题}，再过滤非法字符 */
-  private applyTemplate(template: string, programName: string, index: number, unit: AudioUnit): string {
+  private applyTemplate(template: string, programName: string, index: number, unit: ExportItem): string {
     const applied = template
       .replaceAll('{节目名}', programName)
       .replaceAll('{序号}', String(index + 1).padStart(2, '0'))

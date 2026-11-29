@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs'
 import {
   LIBRARY_SOURCE_ID,
   TTS_PROVIDER_SHORT,
@@ -6,7 +5,6 @@ import {
   type PreflightItem,
   type Program,
   type ProgramAudioProgress,
-  type ProgramGateResult,
   type DraftUnit,
   type SessionConfig,
   type SessionConfigInput,
@@ -25,7 +23,7 @@ import { resolveModelForDirector } from './llmModel'
 import { friendlyError } from './errorTranslate'
 import { getLlmProvider } from './providers/registry'
 import { findCloneVoice } from '../../shared/voiceProvider'
-import { audioProgress, evaluateGate, listAudioUnits, narrativeOrder, resolveDraftVoice } from './programUnits'
+import { audioProgress, resolveDraftVoice } from './programUnits'
 import { policyFor } from './broadcastPolicy'
 
 /** 超过这么久没重测发音，预检提醒重测（docs/07 §8.5 语音可用性） */
@@ -326,37 +324,6 @@ export class ProgramPlaybackService {
     }
     }
 
-    // ⑤a 预合成档：本场要求开播前全部就绪（不再后台补蒸）
-    if (
-      !infinite &&
-      sessionConfig.synthMode === 'pre' &&
-      sessionConfig.contentType === 'solo' &&
-      library.length > 0 &&
-      ready.length < library.length
-    ) {
-      items.push({
-        code: 'presynth',
-        level: 'block',
-        label: `预合成档还有 ${library.length - ready.length} 段没合成`,
-        detail: '先点「提前合成全部」，或者把本场合成时机改成「边播边合」'
-      })
-    }
-
-    // ⑤b 预制节目：音频门禁摘要进预检（警告级——正式门禁在 launch，缺项不静默跳过）
-    if (!infinite && sessionConfig.synthMode === 'pre') {
-      const gate = this.playGate(programId)
-      items.push(
-        gate.ok
-          ? { level: 'ok', code: 'produce-gate', label: `节目音频全部就绪（${gate.ready}/${gate.total} 个单元）` }
-          : {
-              level: 'warn',
-              code: 'produce-gate',
-              label: `节目音频未就绪：已完成 ${gate.ready}/${gate.total} · 失败 ${gate.failed} · 待合成 ${gate.pending} · 合成中 ${gate.synthesizing} · 过期 ${gate.stale}`,
-              detail: '先「生成节目音频」；正式播放前会再检查，缺项不会静默跳过'
-            }
-      )
-    }
-
     // ⑥ 接入与推流（都能降级：不打断开播）
     const connector = this.connector.status()
     items.push(
@@ -382,58 +349,17 @@ export class ProgramPlaybackService {
     return items
   }
 
-  /**
-   * 预制节目正式播放门禁（docs/10 §7.8，program:play-gate 的后端）：
-   * 所选范围所有单元 rendered.status='ready' + 文件存在 + 指纹一致 + 非 stale 才算通过。
-   * 返回结构化结果（各状态计数 + 失败原因列表），调用方不静默跳过——
-   * 拿它给用户三选项：继续生成 / 重试失败 / 仅播放已完成部分（launch 带 allowPartial）。
-   */
-  playGate(programId: string): ProgramGateResult {
-    const program = this.storage.programList().find((p) => p.id === programId) ?? null
-    if (!program) {
-      return {
-        ok: false,
-        programId,
-        total: 0,
-        ready: 0,
-        synthesizing: 0,
-        pending: 0,
-        failed: 0,
-        stale: 0,
-        failures: [{ unitKind: 'draftUnit', unitId: '', title: '', status: 'missing', reason: '节目不存在' }]
-      }
-    }
-    const session = this.storage.sessionConfigLatest(programId)
-    return evaluateGate(program, this.script.getScript(program.id), this.draftUnits.list(programId), session)
-  }
-
-  /** 剧本音频进度（program:audio-progress 的后端；单元总数/ready/synthesizing/failed/stale/pending） */
+  /** 剧本音频进度（直接基于 DraftUnit 统计） */
   audioProgress(programId: string): ProgramAudioProgress {
     const program = this.storage.programList().find((p) => p.id === programId) ?? null
     if (!program) return { total: 0, ready: 0, synthesizing: 0, pending: 0, failed: 0, stale: 0 }
-    return audioProgress(
-      program,
-      this.script.getScript(program.id),
-      this.draftUnits.list(programId),
-      this.storage.sessionConfigLatest(programId)
-    )
+    return audioProgress(this.draftUnits.list(programId))
   }
 
-  /**
-   * 启动节目：预检有阻断项就拒绝；否则按序应用并装载。出谁、用什么嗓子只看本场配置。
-   * 引擎与 agent 解耦：agent 起不来（模型挂了等）只降级——话术池照常装载播报，
-   * 智能补货/互动等 agent 就位后自然接上（pool.low 等事件沿总线等着她）。
-   *
-   * 播出方式的行为差异全部在 BroadcastPolicy（broadcastPolicy.ts）：
-   * 装载、滚动合成、水位决策、续写都走策略，这里只编排顺序——装载 → 合成 → 开播态 → agent 就位。
-   * 预制节目先过正式播放门禁（缺项返回结构化 gate，不静默跳过；
-   * opts.allowPartial = 用户选了「仅播放已完成部分」）。
-   */
-  async launch(programId: string, opts?: { allowPartial?: boolean }): Promise<LaunchResult> {
+  /** 启动节目：预检 → 场记建场 → 装载底稿 → 启动后台滚动合成 → 切换 live 导演域并激活开播态 */
+  async launch(programId: string, _opts?: { allowPartial?: boolean }): Promise<LaunchResult> {
     const program = this.storage.programList().find((p) => p.id === programId) ?? null
     if (!program) return { ok: false, error: '节目不存在' }
-    // 正在播出别的节目时不许直接开新场：开播态（agent.status().live）是唯一权威，agent 会话对换场早退，
-    // 放过去会造成池/场记是 B、agent 还是 A 的状态撕裂
     if (this.agent.status().live) {
       const currentId = this.storage.getConfig().live.activeProgramId
       if (currentId !== program.id) {
@@ -448,26 +374,9 @@ export class ProgramPlaybackService {
       return { ok: false, error: `预检未通过：${blocked.map((item) => item.label).join('；')}` }
     }
 
-    // 预制节目正式播放门禁：未通过且用户没选「仅播放已完成部分」就拒绝，附上结构化结果
-    let gate: ProgramGateResult | undefined
-    if (sessionConfig.contentSource === 'script' && sessionConfig.synthMode === 'pre') {
-      gate = this.playGate(programId)
-      if (!gate.ok && !opts?.allowPartial) {
-        return {
-          ok: false,
-          error:
-            `节目音频未就绪：已完成 ${gate.ready}/${gate.total} · 失败 ${gate.failed} · ` +
-            `待合成 ${gate.pending} · 合成中 ${gate.synthesizing} · 过期 ${gate.stale}。` +
-            `可以继续生成、重试失败项，或仅播放已完成部分`,
-          gate
-        }
-      }
-    }
-
     let sessionBegan = false
     try {
       this.script.setActiveProgram(program.id)
-      // 场记：场次先于装载建立——首批装池条目就要带上场次 id（播出事实留档）
       if (this.recorder) {
         const cfg = this.storage.getConfig()
         const directorModelDesc = cfg.director.modelConnectionId && cfg.director.model
@@ -475,25 +384,18 @@ export class ProgramPlaybackService {
           : `${cfg.director.name} · 未配置大脑`
         const sid = this.recorder.begin(program.id, program.name, { directorModelDesc })
         this.pool.sessionId = sid
-        // 复盘摘要挂场次：收播可能先 end 再 stop（finishRoundStop 不等复盘），记在 agent 上才丢不了
         this.agent.broadcastSessionId = sid
         sessionBegan = true
       }
-      // 清掉别的剧本的存货（按 script_id，一刀切）：不然会接着念上一场的稿子（串台）
       const cleared = this.pool.dropForeignScripts(program.id)
       if (cleared > 0) console.log(`[YunCast] 开播清池：撤掉 ${cleared} 条别的剧本的存货`)
       const policy = policyFor(program, sessionConfig, this)
-      const loaded = policy.load(program, { allowPartial: opts?.allowPartial === true })
-      // 滚动节目：有没合成的底稿就后台开蒸（0 就绪也允许开播，边合成边补装）；
-      // 预制节目不在开播时自动合成（生产走「生成节目音频」入口），即兴节目没有底稿可蒸
+      const loaded = policy.load(program)
       policy.kickSynthesis(program)
-      // 引擎先行：这场算开播了（播放循环只认话术池，不依赖 agent 会话）
-      // 先显式切到独立的 live 导演会话域（同步 await，彻底杜绝与下面 agent.start() 的竞态）
       if (this.agent.currentScope() !== 'live') {
         await this.agent.switchScope('live').catch(() => undefined)
       }
       this.agent.setLiveActive(true)
-      // 导演会话尽力就位：起不来不拖垮播报，带警告回去让用户知道
       let warning: string | undefined
       try {
         if (this.agent.status().state === 'stopped') {
@@ -506,9 +408,8 @@ export class ProgramPlaybackService {
       } catch (error) {
         warning = `导演没起来（${friendlyError(error)}）：存量的合成音频照播，补货/互动等它就位后恢复`
       }
-      return { ok: true, loaded, warning, gate }
+      return { ok: true, loaded, warning }
     } catch (error) {
-      // 场记已开但开播失败：这场不算数，按崩溃补尾，池场次标记摘掉
       if (sessionBegan) {
         this.pool.sessionId = null
         this.recorder?.end('crash')
@@ -517,80 +418,9 @@ export class ProgramPlaybackService {
     }
   }
 
-  /**
-   * 预制节目装播（docs/10 §7.9）：按 Scene/DraftUnit 顺序把 rendered.audioPath 生成
-   * pool_items 装池，一章/一期一个队列条目（标题用 Scene.title）。
-   * 播放引擎只关心标题、audioPath、顺序和状态，不理解有声书语义。
-   * allowPartial=true = 「仅播放已完成部分」：只装 ready 且指纹一致、文件在的单元。
-   * 播出策略（broadcastPolicy）在启动装载和循环重装时都走这里。
-   */
-  loadPreparedUnits(program: Program, allowPartial: boolean): number {
-    const script = this.script.getScript(program.id)
-    const session = this.storage.sessionConfigLatest(program.id)
-    const units = listAudioUnits(program, script, this.draftUnits.list(program.id), session)
-    let loaded = 0
-    units.forEach((unit, index) => {
-      // 本场装过就不再装（同 loadProgramDraftUnits：补装只补新的，重播走回卷）
-      if (this.pool.hasLoadedInSession(`rendered:${unit.kind}:${unit.id}`)) return
-      const rendered = unit.rendered
-      const usable =
-        rendered?.status === 'ready' &&
-        rendered.sourceFingerprint === unit.fingerprint &&
-        existsSync(rendered.audioPath)
-      if (!usable) {
-        // 门禁已过（完整播放）时不该走到这；部分播放就跳过未完成单元
-        if (!allowPartial) console.warn(`[YunCast] 预制单元不可播，跳过：${unit.title}`)
-        return
-      }
-      try {
-        // 卡片 = 合成单位：章级单元就把整章正文装进 text（以前只装 unit.title，
-        // 结果直播台里一个"原文朗读"标题占一张卡、正文空白）。标题只在找不到正文时兜底。
-        const unitText = unit.draftUnits.map((u) => u.text).join('\n').trim() || unit.title
-        const unitTextZh = unit.draftUnits
-          .map((u) => (u.textZh ?? '').trim())
-          .filter(Boolean)
-          .join('\n')
-          .trim()
-        this.pool.say({
-          text: unitText,
-          textZh: unitTextZh && unitTextZh !== unitText ? unitTextZh : undefined,
-          allowLongText: true,
-          lane: 'normal',
-          sourceKind: 'scene',
-          sourceAgentId: LIBRARY_SOURCE_ID,
-          dedupeKey: `rendered:${unit.kind}:${unit.id}`,
-          audioPath: rendered!.audioPath,
-          originDraftUnitId: unit.kind === 'draftUnit' ? unit.id : undefined,
-          // 稿子位置写死在条目上：播放/循环都用它排，不依赖入池时间
-          queueSeq: index,
-          // 章级单元：章后停顿取章内最后一段的配置（章内段间停顿已烘进合并音频，轮不到播放层）
-          pauseAfterMs: narrativeOrder(unit.draftUnits).at(-1)?.pauseAfterMs
-        })
-        loaded += 1
-      } catch (error) {
-        // 池满/单条不合规都不该炸开播：记一笔继续装下一条
-        console.error(`[YunCast] 预制音频装载失败（${unit.id}）:`, error)
-      }
-    })
-    return loaded
-  }
-
-  /** 后台滚动合成委托（播出策略 kickSynthesis 用）：rolling 有欠账就蒸，别的模式策略层不会调到 */
+  /** 后台滚动合成委托 */
   kickSynthesis(programId: string): Promise<void> {
     return this.draftUnits.kickSynthesis(programId)
-  }
-
-  /** 预制节目循环重装：复用 rendered 音频（只装就绪单元），不重新合成 */
-  reloadPreparedUnits(programId: string): number {
-    const program = this.storage.programList().find((p) => p.id === programId) ?? null
-    const session = this.storage.sessionConfigLatest(programId)
-    if (!program || session?.synthMode !== 'pre') return 0
-    return this.loadPreparedUnits(program, true)
-  }
-
-  /** 预制节目还有音频在出（生成中）：pool.empty 的收播决策区分「真播完」和「音频在路上」 */
-  hasIncomingRendered(programId: string): boolean {
-    return this.playGate(programId).synthesizing > 0
   }
 
   /** 本场内容来源：无限生成（实时档）的场次本来就没有底稿，装载 0 条是常态 */
@@ -660,64 +490,6 @@ export class ProgramPlaybackService {
     const activeProgramId = this.storage.getConfig().live.activeProgramId
     if (!activeProgramId) return 0
     return this.loadProgramDraftUnits(activeProgramId)
-  }
-
-  /**
-   * 预制节目按章跳播（docs/10 §11.5：上一章/下一章/章节点播，章级跳转 = 跳播对应 speech_item）。
-   * 池里有这一章的未播条目就提到队首；已播完被清出池的按 launch 同口径重新装载再提队首。
-   * 只负责把目标章排到下一个播；打断当前条目由调用方做（already=true 时目标正在播，别打断）。
-   */
-  playUnit(
-    programId: string,
-    target: { kind: 'scene' | 'draftUnit'; id: string }
-  ): { ok: boolean; title?: string; already?: boolean; error?: string } {
-    const program = this.storage.programList().find((p) => p.id === programId) ?? null
-    if (!program) return { ok: false, error: '节目不存在' }
-    if (this.storage.sessionConfigLatest(programId)?.synthMode !== 'pre') {
-      return { ok: false, error: '只有预合成档支持按章跳播' }
-    }
-    const script = this.script.getScript(program.id)
-    const session = this.storage.sessionConfigLatest(programId)
-    const unit = listAudioUnits(program, script, this.draftUnits.list(program.id), session).find(
-      (entry) => entry.kind === target.kind && entry.id === target.id
-    )
-    if (!unit) return { ok: false, error: '这个章节不存在' }
-    const rendered = unit.rendered
-    const usable =
-      rendered?.status === 'ready' &&
-      rendered.sourceFingerprint === unit.fingerprint &&
-      existsSync(rendered.audioPath)
-    if (!usable) return { ok: false, error: `「${unit.title}」的音频还没就绪，先完成合成` }
-    const dedupeKey = `rendered:${unit.kind}:${unit.id}`
-    if (this.pool.getStatus().playing?.dedupeKey === dedupeKey) {
-      return { ok: true, title: unit.title, already: true }
-    }
-    try {
-      if (!this.pool.jumpTo(dedupeKey)) {
-        // 这一章已播完被清出池：按装播同口径重新入池（dedupeKey 不命中未播条目就是新条目）
-        const unitText = unit.draftUnits.map((u) => u.text).join('\n').trim() || unit.title
-        const unitTextZh = unit.draftUnits
-          .map((u) => (u.textZh ?? '').trim())
-          .filter(Boolean)
-          .join('\n')
-          .trim()
-        this.pool.say({
-          text: unitText,
-          textZh: unitTextZh && unitTextZh !== unitText ? unitTextZh : undefined,
-          lane: 'normal',
-          sourceKind: 'scene',
-          sourceAgentId: LIBRARY_SOURCE_ID,
-          dedupeKey,
-          audioPath: rendered!.audioPath,
-          originDraftUnitId: unit.kind === 'draftUnit' ? unit.id : undefined,
-          pauseAfterMs: narrativeOrder(unit.draftUnits).at(-1)?.pauseAfterMs
-        })
-        this.pool.jumpTo(dedupeKey)
-      }
-    } catch (error) {
-      return { ok: false, error: friendlyError(error) }
-    }
-    return { ok: true, title: unit.title }
   }
 
   /** 循环先回卷已有条目；没有可回卷的才重新装库 */

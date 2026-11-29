@@ -4,6 +4,7 @@ import {
   Crosshair,
   FileEdit,
   Infinity as InfinityIcon,
+  Languages,
   ListEnd,
   Loader2,
   MessageSquare,
@@ -44,6 +45,7 @@ import { stripSpeechTags } from '../../../../shared/speechTags'
 import {
   DEFAULT_SESSION_CONFIG,
   type DraftUnit,
+  type LiveComment,
   type PoolItem,
   type Program,
   type SessionConfig,
@@ -101,6 +103,7 @@ export function OnAirPage() {
   const [adHocSpeaker, setAdHocSpeaker] = useState<string>('')
   const [adHocText, setAdHocText] = useState('')
   const [adHocBusy, setAdHocBusy] = useState(false)
+  const [autoTranslateAdHoc, setAutoTranslateAdHoc] = useState(true)
 
   // 静音与按住空格真人接管（Push-to-Talk）
   const [muted, setMuted] = useState(false)
@@ -205,9 +208,7 @@ export function OnAirPage() {
     const base = session ?? { ...DEFAULT_SESSION_CONFIG, id: '', programId: program.id, createdAt: Date.now() }
     const idx = END_MODES.findIndex((m) => m.id === (base.endMode ?? 'loop'))
     const nextMode = END_MODES[(idx + 1) % END_MODES.length]
-    // 切到「边播边续写（forever）」时确保 synthMode 不是 pre（preparedPolicy 永不续写，必须走 async 滚动策略）
-    const nextSynthMode =
-      nextMode.id === 'forever' && base.synthMode === 'pre' ? 'async' : base.synthMode
+    const nextSynthMode = base.synthMode
     const saved = await window.api.sessionConfig.save({
       programId: program.id,
       language: base.language,
@@ -294,12 +295,50 @@ export function OnAirPage() {
     }))
   }, [session?.speakerVoices, voices, ttsProviders, ttsConnections])
 
+  const replyToComment = useCallback(
+    async (comment: LiveComment) => {
+      if (!live) {
+        toast.info('开播后可一键回应观众评论')
+        return
+      }
+      const res = await window.api.director.send(
+        `请用自然口语回复观众「${comment.author}」的评论：「${comment.content}」，直接调用 speak(lane="next") 播出去。`,
+        undefined,
+        undefined,
+        undefined,
+        'live'
+      )
+      if (!res.ok) toast.error('发送给导演失败', { description: res.error })
+      else toast.success(`已指示导演回应「${comment.author}」`)
+    },
+    [live]
+  )
+
   const sendAdHoc = async () => {
     const text = adHocText.trim()
     if (!text || adHocBusy) return
     setAdHocBusy(true)
     try {
       if (adHocMode === 'speak') {
+        if (isCrossBorder && autoTranslateAdHoc) {
+          const targetLang = session?.language && session.language !== 'auto' ? session.language : '本场目标外语'
+          const roleHint = adHocSpeaker
+            ? `，调用 speak 时传 speaker="${adHocSpeaker}"、lane="next"`
+            : '，调用 speak 时传 lane="next"'
+          const res = await window.api.director.send(
+            `请把下面这句临时插播内容地道翻译成「${targetLang}」的口语台词，同时保留中文对照 textZh，然后立刻播出去${roleHint}（不要额外闲聊）：\n${text}`,
+            undefined,
+            undefined,
+            undefined,
+            'live'
+          )
+          if (!res.ok) toast.error('翻译插播失败', { description: res.error })
+          else {
+            setAdHocText('')
+            toast.success('已交由导演译为外语并排入下一句')
+          }
+          return
+        }
         const mapped = adHocSpeaker ? (session?.speakerVoices?.[adHocSpeaker] ?? '').trim() : ''
         const voiceId = mapped || (session?.voiceId ?? '').trim()
         if (!voiceId) {
@@ -456,7 +495,7 @@ export function OnAirPage() {
   }
 
   const readyDraftCount = useMemo(
-    () => drafts.filter((d) => (d.status === 'ready' && d.audioPath) || d.rendered?.status === 'ready').length,
+    () => drafts.filter((d) => d.status === 'ready' && Boolean(d.audioPath)).length,
     [drafts]
   )
   const isCrossBorder = useMemo(() => {
@@ -693,7 +732,7 @@ export function OnAirPage() {
                   </Button>
                 </div>
               )}
-              <CommentList comments={comments} />
+              <CommentList comments={comments} onReply={(c) => void replyToComment(c)} canReply={live} />
             </div>
           ) : stageTab === 'events' ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
@@ -951,9 +990,7 @@ export function OnAirPage() {
                       {drafts.map((unit, idx) => {
                         const sp = (unit.speaker ?? '').trim() || '主讲'
                         const zh = zhOf(unit.text, unit.textZh)
-                        const ready =
-                          (unit.status === 'ready' && Boolean(unit.audioPath)) ||
-                          (unit.rendered?.status === 'ready' && Boolean(unit.rendered?.audioPath))
+                        const ready = unit.status === 'ready' && Boolean(unit.audioPath)
                         return (
                           <div
                             key={unit.id}
@@ -1082,6 +1119,24 @@ export function OnAirPage() {
               </select>
             )}
 
+            {adHocMode === 'speak' && isCrossBorder && (
+              <button
+                type="button"
+                disabled={!live || adHocBusy}
+                onClick={() => setAutoTranslateAdHoc((v) => !v)}
+                title="开启后输入中文即可自动翻译为本场外语并插播"
+                className={cn(
+                  'inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] transition-colors disabled:opacity-50',
+                  autoTranslateAdHoc
+                    ? 'border-primary/40 bg-primary/10 font-medium text-primary'
+                    : 'border-input bg-background text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <Languages className="size-3" />
+                自动译为外语
+              </button>
+            )}
+
             <Input
               className="h-7 min-w-0 flex-1 border-transparent bg-background/80 text-xs shadow-none focus-visible:border-input"
               disabled={!live || adHocBusy}
@@ -1089,7 +1144,9 @@ export function OnAirPage() {
                 !live
                   ? '点下方播放键开播后，可在这里随时临时插播一句话…'
                   : adHocMode === 'speak'
-                    ? '输入一句临时插播台词，按 Enter 下一句立刻念出…'
+                    ? isCrossBorder && autoTranslateAdHoc
+                      ? '输入中文即可，按 Enter 自动译为外语并下一句插播…'
+                      : '输入一句临时插播台词，按 Enter 下一句立刻念出…'
                     : '告诉 AI 现场临时聊点什么，按 Enter 立即接话…'
               }
               value={adHocText}

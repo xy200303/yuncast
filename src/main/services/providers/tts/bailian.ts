@@ -1,8 +1,6 @@
 import { TTS_PROVIDER_SHORT, type ParamSpec, type TtsModelSpec } from '../../../../shared/types'
 import type { TtsProviderManifest } from '../registry'
 import {
-  cosyvoiceV1Voices,
-  cosyvoiceV2Voices,
   cosyvoiceV3FlashVoices,
   cosyvoiceV3PlusVoices,
   qwen3TtsFlashVoices
@@ -128,27 +126,6 @@ const models: TtsModelSpec[] = [
     cloneTarget: true,
     params: maasParams(true),
     voices: []
-  },
-  {
-    id: 'cosyvoice-v1',
-    label: 'CosyVoice V1',
-    note: '需要业务空间 ID；不支持语气指令；官方复刻 API 的 target_model 不含 V1',
-    kind: 'tts',
-    needsWorkspace: true,
-    streaming: true,
-    params: maasParams(),
-    voices: cosyvoiceV1Voices
-  },
-  {
-    id: 'cosyvoice-v2',
-    label: 'CosyVoice V2',
-    note: '需要业务空间 ID；支持声音复刻（不支持语气指令）',
-    kind: 'tts',
-    needsWorkspace: true,
-    streaming: true,
-    cloneTarget: true,
-    params: maasParams(),
-    voices: cosyvoiceV2Voices
   },
   {
     id: 'cosyvoice-v3-plus',

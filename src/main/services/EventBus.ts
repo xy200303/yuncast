@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import type { LiveEvent } from '../../shared/types'
-import type { StorageService } from './StorageService'
 
 /**
  * 事件总线（docs/01 §3.5）：所有事件源的唯一入口。
@@ -34,8 +33,6 @@ export function listEventTypes(): { type: string; label: string }[] {
 export class EventBus {
   private subscribers = new Set<(event: LiveEvent) => void>()
 
-  constructor(private readonly storage: StorageService) {}
-
   emit(type: string, payload: Record<string, unknown>, source: LiveEvent['source'] = 'system'): LiveEvent {
     const event: LiveEvent = {
       id: `ev-${randomUUID().replace(/-/g, '').slice(0, 12)}`,
@@ -44,7 +41,6 @@ export class EventBus {
       payload,
       ts: Date.now()
     }
-    this.storage.eventLogInsert(event)
     for (const subscriber of this.subscribers) {
       try {
         subscriber(event)

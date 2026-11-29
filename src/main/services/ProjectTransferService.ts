@@ -81,33 +81,6 @@ function rewriteFilePaths(db: DatabaseSync, remap: (path: string) => string): vo
     'UPDATE tts_cache SET path = ? WHERE path = ?',
     'path'
   )
-
-  const units = db.prepare('SELECT id, rendered FROM draft_units WHERE rendered IS NOT NULL').all() as {
-    id: string
-    rendered: string
-  }[]
-  const updateUnit = db.prepare('UPDATE draft_units SET rendered = ? WHERE id = ?')
-  for (const row of units) {
-    const ref = JSON.parse(row.rendered) as { audioPath?: string }
-    if (!ref?.audioPath) continue
-    const next = remap(ref.audioPath)
-    if (next !== ref.audioPath) updateUnit.run(JSON.stringify({ ...ref, audioPath: next }), row.id)
-  }
-
-  const project = db.prepare('SELECT scenes FROM project LIMIT 1').get() as { scenes?: string } | undefined
-  if (project?.scenes) {
-    const scenes = JSON.parse(project.scenes) as { rendered?: { audioPath?: string } }[]
-    let changed = false
-    for (const scene of scenes) {
-      if (!scene.rendered?.audioPath) continue
-      const next = remap(scene.rendered.audioPath)
-      if (next !== scene.rendered.audioPath) {
-        scene.rendered.audioPath = next
-        changed = true
-      }
-    }
-    if (changed) db.prepare('UPDATE project SET scenes = ?').run(JSON.stringify(scenes))
-  }
 }
 
 /** 换项目 id（同一台机器重复导入时避免顶掉原项目） */
@@ -118,8 +91,7 @@ function remapProjectId(db: DatabaseSync, nextId: string): void {
     'pool_items',
     'live_sessions',
     'director_sessions',
-    'director_timeline',
-    'event_log'
+    'director_timeline'
   ]
   for (const table of tables) {
     db.prepare(`UPDATE ${table} SET script_id = ?`).run(nextId)

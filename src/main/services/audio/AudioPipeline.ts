@@ -1,11 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import type {
+  AcousticProfile,
   AudioBgmAction,
-  AudioCommandResult,
   AudioEndPayload,
   AudioLevelPayload,
-  AudioPcmPayload,
-  AudioProgressPayload
+  AudioPcmPayload
 } from '../../../shared/types'
 import { getFfmpegPath } from '../stream/ffmpeg/bin'
 import { decodeToPcm } from '../stream/ffmpeg/mixer'
@@ -36,15 +35,14 @@ const LEAD_MS = 150
 const MAX_QUEUE_BYTES = SAMPLE_RATE * BYTES_PER_SAMPLE * 2
 /** 每 3 片（150ms）推一次电平 */
 const LEVEL_EVERY_FRAMES = 3
-/** 每 5 片（250ms）推一次主槽播放进度（预制节目进度条用） */
-const PROGRESS_EVERY_FRAMES = 5
 const DUCK_DEPTH_DB = 13
 const DEFAULT_DUCK_RATIO = 10 ** (-DUCK_DEPTH_DB / 20)
 /** BGM 增益闪避平滑：人声开口快速下潜（attack），换气停顿缓慢浮回（release），消除抽吸感 */
 const BGM_ATTACK = 0.45
 const BGM_RELEASE = 0.12
-/** 无 BGM 时叠加的极微弱室内舒适底噪（约 -62 dBFS），防止段间跌进绝对真空黑寂 */
-const ROOM_TONE_AMP = 26
+/** 无 BGM 时叠加的连续室内舒适底噪幅度（s16le）：live_mic 模拟真实直播间物理环境底噪，podcast 更克制 */
+const ROOM_TONE_LIVE_MIC_AMP = 45
+const ROOM_TONE_PODCAST_AMP = 18
 /** 电平显示放大（与旧渲染层口径一致，UI 电平条不跳变） */
 const LEVEL_DISPLAY_GAIN = 2.5
 
@@ -85,15 +83,15 @@ export interface AudioPipelineSinks {
   sendPcm(payload: AudioPcmPayload): void
   sendLevel(payload: AudioLevelPayload): void
   sendEnd(payload: AudioEndPayload): void
-  /** 主槽播放进度（预制节目长音频进度条用） */
-  sendProgress(payload: AudioProgressPayload): void
 }
 
 interface Session {
   itemId: string
   slot: AudioSlot
-  /** 文件播放的源路径（章内 seek 重启解码用；流式会话为 null） */
+  /** 文件播放的源路径（章内 seek / 气口断点续播用；流式会话为 null） */
   filePath: string | null
+  /** 立体声轻微声像偏移（-0.25~0.25；单人居中 0，多人对谈主讲/搭档微偏左右） */
+  pan: number
   /** 待播 PCM（mono 48k s16le），按片取用 */
   queue: Buffer[]
   headOffset: number
@@ -183,13 +181,16 @@ function resampleTo48k(pcm: Buffer, fromRate: number): Buffer {
   return out
 }
 
-/** 单声道 → 立体声（混音器口径是 48k stereo） */
-function toStereo48k(mono: Buffer): Buffer {
+/** 单声道 → 立体声（支持轻微声像偏移 pan ∈ [-0.3, 0.3]，双人对谈立刻听出空间分离） */
+function toStereo48k(mono: Buffer, pan = 0): Buffer {
+  const p = Math.max(-0.3, Math.min(0.3, pan))
+  const leftGain = p > 0 ? 1 - p * 0.65 : 1
+  const rightGain = p < 0 ? 1 + p * 0.65 : 1
   const out = Buffer.alloc(mono.length * 2)
   for (let i = 0; i + 1 < mono.length; i += BYTES_PER_SAMPLE) {
     const sample = mono.readInt16LE(i)
-    out.writeInt16LE(sample, i * 2)
-    out.writeInt16LE(sample, i * 2 + 2)
+    out.writeInt16LE(clamp16(sample * leftGain), i * 2)
+    out.writeInt16LE(clamp16(sample * rightGain), i * 2 + 2)
   }
   return out
 }
@@ -212,13 +213,16 @@ export class AudioPipeline {
   private bgmPos = 0
   private bgmVolume = 0.3
   private bgmGain = 0
-  /** 极微弱室内底噪低通滤波状态（无 BGM 时消除数字死静音感） */
+  /** 极微弱室内底噪低通滤波状态（直播态全程不断电，消灭段间真空断层与噪门开关感） */
+  private liveActive = false
+  private acousticProfile: AcousticProfile = 'live_mic'
   private roomToneState = 0
+  private roomToneState2 = 0
   private roomToneSeed = 0x13579bdf
+  private roomToneBuf = Buffer.alloc(CHUNK_BYTES)
 
   private seq = 0
   private framesSinceLevel = 0
-  private framesSinceProgress = 0
   /** 累加器与各槽的临时缓冲（复用，避免每片都分配） */
   private mixScratch = Buffer.alloc(CHUNK_BYTES)
   private slotScratch: Record<AudioSlot, Buffer> = {
@@ -226,20 +230,50 @@ export class AudioPipeline {
     aux: Buffer.alloc(CHUNK_BYTES)
   }
   private monitorScratch = Buffer.alloc(CHUNK_BYTES)
-  /** 本机监听的旁路（录屏录音用）：每片一份副本，不参与混音，回调里别阻塞 */
-  onMonitorFrame: ((pcm: Buffer) => void) | null = null
 
   constructor(private readonly sinks: AudioPipelineSinks) {}
 
   // ---------- 播放入口 ----------
 
-  /** 播一个音频文件（ffmpeg 流式解码，不整段读进内存） */
-  playFile(itemId: string, filePath: string, opts: { slot?: AudioSlot } = {}): PlayRequest {
-    const session = this.createSession(itemId, opts.slot ?? 'main')
+  /** 播一个音频文件（ffmpeg 流式解码；支持 offsetSec 气口断点续播与 pan 轻微立体声像） */
+  playFile(
+    itemId: string,
+    filePath: string,
+    opts: { slot?: AudioSlot; offsetSec?: number; pan?: number } = {}
+  ): PlayRequest {
+    const session = this.createSession(itemId, opts.slot ?? 'main', opts.pan ?? 0)
     session.filePath = filePath
-    this.spawnDecoder(session, filePath)
+    const offsetSec = Math.max(0, Number(opts.offsetSec) || 0)
+    if (offsetSec > 0) {
+      session.progressBytes = Math.floor(offsetSec * SAMPLE_RATE * BYTES_PER_SAMPLE)
+    }
+    this.spawnDecoder(session, filePath, offsetSec)
     this.startPump()
     return this.requestOf(session)
+  }
+
+  /** 查询主槽当前精确播放进度（秒），供 PlaybackLoop 在自然气口处平滑打断与续播 */
+  getMainPositionSec(): { itemId: string; filePath: string | null; positionSec: number } | null {
+    const main = this.slots['main']
+    if (!main || main.stopped) return null
+    return {
+      itemId: main.itemId,
+      filePath: main.filePath,
+      positionSec: main.progressBytes / (SAMPLE_RATE * BYTES_PER_SAMPLE)
+    }
+  }
+
+  /** 标记是否处于直播播报态：开启后在段间停顿也维持连续空间底噪（绝不跌回绝对真空） */
+  setLiveActive(active: boolean): void {
+    const next = Boolean(active)
+    if (this.liveActive === next) return
+    this.liveActive = next
+    if (next) this.startPump()
+  }
+
+  /** 切换收音质感预设（live_mic / podcast / raw），实时影响连续空间底噪风格 */
+  setAcousticProfile(profile: AcousticProfile): void {
+    this.acousticProfile = profile
   }
 
   /**
@@ -250,7 +284,10 @@ export class AudioPipeline {
   private spawnDecoder(session: Session, filePath: string, offsetSec = 0): void {
     const args = ['-hide_banner', '-loglevel', 'error']
     if (offsetSec > 0) args.push('-ss', offsetSec.toFixed(3))
-    args.push('-i', filePath, '-vn', '-f', 's16le', '-ar', '48000', '-ac', '1', '-')
+    args.push('-i', filePath, '-vn')
+    // 断点续播加 20ms 柔和淡入，消灭跨气口切入时的波形咔哒声
+    if (offsetSec > 0) args.push('-af', 'afade=t=in:d=0.02')
+    args.push('-f', 's16le', '-ar', '48000', '-ac', '1', '-')
     const proc = spawn(getFfmpegPath(), args, { stdio: ['ignore', 'pipe', 'pipe'] })
     session.decoder = proc
     let stderr = ''
@@ -272,36 +309,6 @@ export class AudioPipeline {
         this.failSession(session, `音频解码失败：${reason}（${filePath}）`)
       }
     })
-  }
-
-  /**
-   * 章内 seek（预制节目长音频）：只支持主槽的文件播放会话。
-   * 实现 = 掐掉旧解码进程、清空已解码缓冲、以 -ss 从目标位置重启解码；
-   * 播放循环与条目状态无感知（它等的是 session.done，进度基准由 progressBytes 重新起算）。
-   */
-  seekMain(offsetMs: number): AudioCommandResult {
-    const session = this.slots['main']
-    if (!session || !session.filePath) return { ok: false, error: '当前没有可拖动的文件播放' }
-    const ms = Math.max(0, Number(offsetMs) || 0)
-    if (session.decoder) {
-      const decoder = session.decoder
-      session.decoder = null
-      decoder.stdout?.removeAllListeners('data')
-      decoder.kill()
-    }
-    session.queue = []
-    session.headOffset = 0
-    session.queued = 0
-    session.paused = false
-    // 可能是在整章已解码完（ended=true）后才拖的：不重置的话，新解码进程启动前
-    // 队列一空就会被当成「播完」提前收尾
-    session.ended = false
-    session.error = null
-    session.progressBytes = Math.floor((ms * SAMPLE_RATE * BYTES_PER_SAMPLE) / 1000)
-    this.spawnDecoder(session, session.filePath, ms / 1000)
-    this.startPump()
-    this.sinks.sendProgress({ itemId: session.itemId, positionMs: ms, active: true })
-    return { ok: true }
   }
 
   /** 停指定槽（aux 试听停止用；不动另一个槽的播报） */
@@ -359,7 +366,7 @@ export class AudioPipeline {
   }
 
   /** BGM：本机这一路解码成 PCM 循环混音；推流那一路交给混音器自己的 setBgm */
-  async setBgm(action: AudioBgmAction, filePath?: string, volume?: number): Promise<AudioCommandResult> {
+  async setBgm(action: AudioBgmAction, filePath?: string, volume?: number): Promise<{ ok: boolean; error?: string }> {
     if (typeof volume === 'number' && Number.isFinite(volume)) {
       this.bgmVolume = Math.max(0, Math.min(1, volume))
     }
@@ -400,7 +407,7 @@ export class AudioPipeline {
 
   // ---------- 会话管理 ----------
 
-  private createSession(itemId: string, slot: AudioSlot): Session {
+  private createSession(itemId: string, slot: AudioSlot, pan = 0): Session {
     const previous = this.slots[slot]
     // 同一槽同时只播一条：新的来了先把旧的按"被打断"收尾（调用方按 stopped 处理）
     if (previous) this.settleSession(previous, { ok: false, stopped: true })
@@ -410,6 +417,7 @@ export class AudioPipeline {
       itemId,
       slot,
       filePath: null,
+      pan,
       queue: [],
       headOffset: 0,
       queued: 0,
@@ -500,10 +508,6 @@ export class AudioPipeline {
     }
     // 渲染层据此收尾排播（stopped 就是立刻掐断，不把已排的队列放完）
     this.sinks.sendEnd({ itemId: session.itemId, stopped: result.stopped })
-    // 主槽收尾：进度归零（下一条的第一帧进度会再把它顶起来）
-    if (session.slot === 'main') {
-      this.sinks.sendProgress({ itemId: session.itemId, positionMs: 0, active: false })
-    }
     session.resolveDone(result)
   }
 
@@ -528,8 +532,12 @@ export class AudioPipeline {
 
   // ---------- 排播（按真实速率推进） ----------
 
+  private hasContinuousAmbience(): boolean {
+    return this.liveActive && !this.muted && this.bgm === null && this.acousticProfile !== 'raw'
+  }
+
   private isActive(): boolean {
-    return SLOTS.some((slot) => this.slots[slot] !== undefined) || this.bgm !== null
+    return SLOTS.some((slot) => this.slots[slot] !== undefined) || this.bgm !== null || this.hasContinuousAmbience()
   }
 
   private startPump(): void {
@@ -558,7 +566,6 @@ export class AudioPipeline {
       this.bgmGain = 0
       // 收工：电平归零，UI 上的电平条不会停在最后一个峰值
       this.framesSinceLevel = 0
-      this.framesSinceProgress = 0
       this.sinks.sendLevel({ tts: 0, master: 0 })
       // 刚好在收工这一瞬来了新会话：重启循环，别让它等一个不会来的泵
       if (this.isActive()) this.startPump()
@@ -568,18 +575,20 @@ export class AudioPipeline {
   private emitFrame(): void {
     const frame = this.buildFrame()
     const bgmActive = this.bgm !== null
+    const ambienceActive = this.hasContinuousAmbience()
     const ttsRms = frame.hasTts ? rms(frame.tts) : 0
     const masterRms = frame.hasTts || bgmActive ? rms(frame.monitor) : 0
 
-    if (frame.hasTts || bgmActive) {
+    if (frame.hasTts || bgmActive || ambienceActive) {
       this.seq += 1
-      // 送出的必须是副本：scratch 下一片还要复用
       this.sinks.sendPcm({ pcm: Buffer.from(frame.monitor), sampleRate: SAMPLE_RATE, seq: this.seq })
     }
-    // 录屏录音旁路：与送声卡的那一路同源（含主音量/静音），只多一次 9.6KB 拷贝
-    this.onMonitorFrame?.(Buffer.from(frame.monitor))
-    // 推流那一路：同一份 TTS PCM（复制成立体声）喂混音器；静音期间不喂 = 直播间也哑
-    if (frame.hasTts && !this.muted) this.sinks.feedStream(toStereo48k(frame.tts))
+    // 推流那一路：人声叠加轻微声像偏移 + 直播连续微底噪（停顿间隙也不掉进绝对真空）
+    if (!this.muted && (frame.hasTts || ambienceActive)) {
+      const mainPan = this.slots['main']?.pan ?? 0
+      const streamMono = frame.hasTts ? frame.tts : this.roomToneBuf
+      this.sinks.feedStream(toStereo48k(streamMono, frame.hasTts ? mainPan : 0))
+    }
 
     this.framesSinceLevel += 1
     if (this.framesSinceLevel >= LEVEL_EVERY_FRAMES) {
@@ -589,20 +598,6 @@ export class AudioPipeline {
         tts: Math.min(1, ttsRms * LEVEL_DISPLAY_GAIN) * display,
         master: Math.min(1, masterRms * LEVEL_DISPLAY_GAIN) * display
       })
-    }
-
-    // 主槽播放进度（预制节目进度条）：按已排播字节折算毫秒，静音期间时间照走
-    this.framesSinceProgress += 1
-    if (this.framesSinceProgress >= PROGRESS_EVERY_FRAMES) {
-      this.framesSinceProgress = 0
-      const main = this.slots['main']
-      if (main && !main.stopped) {
-        this.sinks.sendProgress({
-          itemId: main.itemId,
-          positionMs: (main.progressBytes / (SAMPLE_RATE * BYTES_PER_SAMPLE)) * 1000,
-          active: true
-        })
-      }
     }
 
     // 队列放完的会话收尾（audioEnd 在最后一片 PCM 之后发，渲染层据此收排播）
@@ -623,6 +618,8 @@ export class AudioPipeline {
       if (!session) continue
       // aux 用户级暂停（试听条）：不消费 aux 队列，主槽照常；队列积压由解码背压兜住
       if (slot === 'aux' && session.userPaused) continue
+      // 解码中凑满一整片再消费，避免 Windows 管道 4096 字节半片尾部填零造成句中咔哒声
+      if (session.queued < CHUNK_BYTES && !session.ended) continue
       const part = this.slotScratch[slot]
       part.fill(0)
       const n = this.takeInto(session, part)
@@ -660,7 +657,9 @@ export class AudioPipeline {
         this.bgmGain += (target - this.bgmGain) * alpha
       }
     }
-    const addRoomTone = !bgm && !this.muted && ttsTalking
+    // 直播态全程连续低电平温暖空间底噪（live_mic 更贴近真实室内空气感，raw 关闭；段间停顿不断电）
+    const addRoomTone = !bgm && !this.muted && this.acousticProfile !== 'raw' && (this.liveActive || ttsTalking)
+    const toneAmp = this.acousticProfile === 'live_mic' ? ROOM_TONE_LIVE_MIC_AMP : ROOM_TONE_PODCAST_AMP
     for (let i = 0; i + 1 < CHUNK_BYTES; i += BYTES_PER_SAMPLE) {
       let value = tts.readInt16LE(i) * aiGain
       if (bgm) {
@@ -668,11 +667,16 @@ export class AudioPipeline {
         this.bgmPos += BYTES_PER_SAMPLE
         if (this.bgmPos >= bgm.length) this.bgmPos = 0
       } else if (addRoomTone) {
-        // 极低电平一阶低通粉红感底噪（约 -62 dBFS），仅在无 BGM 播放期间伴随人声消除真空断层
+        // 两阶低通温暖粉噪模拟真实房间空气底色（绝不尖锐刺耳，且段间持续不断电）
         this.roomToneSeed = (Math.imul(this.roomToneSeed, 1664525) + 1013904223) >>> 0
-        const white = (this.roomToneSeed / 0x80000000 - 1) * ROOM_TONE_AMP
-        this.roomToneState = this.roomToneState * 0.88 + white * 0.12
-        value += this.roomToneState * aiGain
+        const white = (this.roomToneSeed / 0x80000000 - 1) * toneAmp
+        this.roomToneState = this.roomToneState * 0.90 + white * 0.10
+        this.roomToneState2 = this.roomToneState2 * 0.82 + this.roomToneState * 0.18
+        const sample = clamp16(this.roomToneState2)
+        this.roomToneBuf.writeInt16LE(sample, i)
+        value += sample * aiGain
+      } else {
+        this.roomToneBuf.writeInt16LE(0, i)
       }
       out.writeInt16LE(clamp16(value), i)
     }

@@ -110,7 +110,7 @@ export const programTools = [
       const bound = program.id ? ctx.script.getScript(program.id) : null
       const stats = draftStats(ctx, program.id)
       const session = ctx.storage.sessionConfigLatest(program.id)
-      const renderedProgress = audioProgress(program, bound, ctx.draftUnits.list(program.id), session)
+      const renderedProgress = audioProgress(ctx.draftUnits.list(program.id))
       return JSON.stringify({
         id: program.id,
         名称: program.name,
@@ -333,43 +333,10 @@ export const programTools = [
       const program = findProgram(ctx, programId)
       if (!program) return `节目 ${programId} 不存在（用 program_list 拿正确的 id）`
       const produce = ctx.produceProgramAudio ?? ((id: string) => ctx.draftUnits.produceProgramAudio(id))
-      // 边播边合：提前合成全部不是门禁、也没有额外决策，直接跑
-      const session = ctx.storage.sessionConfigLatest(program.id)
-      if (session?.synthMode !== 'pre') {
-        const result = await produce(program.id)
-        return result.ok
-          ? `已开始为「${program.name}」提前合成全部文稿（后台逐段跑，不是播放门禁；进度用 program_audio_progress 看）`
-          : `发起失败：${result.error}`
-      }
-      // 预制：全量合成有外部费用。内置 AI 先确认（确认卡显示范围/预计时长/模型与音色快照）；外部调用直接执行
-      if (ctx.caller === 'agent') {
-        if (!ctx.describeProducePlan) return '音频生产入口没接上，让导演在界面操作'
-        const plan = ctx.describeProducePlan(program.id)
-        if (!plan.ok) return `没法生成：${plan.error}`
-        if (!params.confirmed) {
-          const msg = askConfirm(
-            ctx,
-            `生成节目音频「${program.name}」（预制播出）：\n` +
-              `- 范围：${plan.scenes && plan.scenes > 0 ? `${plan.scenes} 章 / ` : ''}${plan.units} 个合成单元（共 ${plan.segments} 段、约 ${plan.totalChars} 字）\n` +
-              `- 预计时长：约 ${plan.estMinutes} 分钟（按字数粗估，不是承诺）\n` +
-              `- 合成模型：${plan.modelDesc}\n` +
-              `- 声音快照：${plan.voiceDesc}\n` +
-              `${plan.notice ? `- 说明：${plan.notice}\n` : ''}` +
-              `注意：会真实调用语音合成服务产生费用；已就绪且文稿没改过的单元会跳过不重蒸`
-          )
-          if (msg) return msg
-        }
-      } else if (ctx.describeProducePlan) {
-        const plan = ctx.describeProducePlan(program.id)
-        if (!plan.ok) return `没法生成：${plan.error}`
-      }
       const result = await produce(program.id)
-      if (!result.ok && result.error) return `合成没跑起来：${result.error}`
-      return (
-        `节目音频生产完成：成功 ${result.done} / 跳过已就绪 ${result.skipped} / 失败 ${result.failed}（共 ${result.total} 个单元）` +
-        `${result.notice ? `\n说明：${result.notice}` : ''}` +
-        `${result.failed > 0 ? '\n有失败单元：用 program_get 看音频进度，失败原因在节目文稿页逐章标注，修好后再调一次本工具即可续跑' : ''}`
-      )
+      return result.ok
+        ? `已开始为「${program.name}」后台逐段合成全部待合成文稿（进度用 program_audio_progress 看）`
+        : `发起失败：${result.error}`
     }
   }),
 

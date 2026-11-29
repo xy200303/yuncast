@@ -9,7 +9,6 @@ import type {
 } from '../../../shared/types'
 import type { SpeechPool } from '../SpeechPool'
 import type { KnowledgeService } from '../KnowledgeService'
-import type { MemoryService } from '../MemoryService'
 import type { ScriptService } from '../ScriptService'
 import type { StorageService } from '../StorageService'
 import type { AudioStyleService } from '../AudioStyleService'
@@ -22,7 +21,6 @@ import type { VoiceService } from '../VoiceService'
 import type { TriggerRuntime } from '../TriggerRuntime'
 import type { StreamService } from '../stream/StreamService'
 import type { ExportService } from '../ExportService'
-import type { RecordingService } from '../RecordingService'
 
 /** 调用方身份：agent=内置主播自己调；external=MCP/CLI 外部 agent 调 */
 export type ToolCaller = 'agent' | 'external'
@@ -48,7 +46,6 @@ export interface ToolCtx {
   // ---------- 服务实例（两侧必有） ----------
   pool: SpeechPool
   knowledge: KnowledgeService
-  memory: MemoryService
   script: ScriptService
   storage: StorageService
   draftUnits: DraftUnitService
@@ -64,7 +61,6 @@ export interface ToolCtx {
   triggers: TriggerRuntime | null
   stream: StreamService | null
   exporter: ExportService | null
-  recorder: RecordingService | null
 
   // ---------- 运行态回调（按侧接线，缺失时 handler 给指引） ----------
   /** 最近一条评论（speak lane=next 挂 replyTo 用） */

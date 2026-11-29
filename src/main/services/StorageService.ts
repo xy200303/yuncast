@@ -29,7 +29,6 @@ import {
   type ProjectRecord,
   type ProgramLanguage,
   type Material,
-  type RenderedAudioRef,
   type ScriptScene,
   type EntryKind,
   type SessionStats,
@@ -264,10 +263,7 @@ function rowToSessionConfig(row: Record<string, unknown>): SessionConfig {
     instruction: str(row.instruction),
     preset: (['audiobook', 'commerce', 'chat', 'stage'].includes(preset) ? preset : '') as SessionConfig['preset'],
     contentSource: str(row.content_source) === 'infinite' ? 'infinite' : 'script',
-    synthMode:
-      str(row.synth_mode) === 'pre' || str(row.synth_mode) === 'realtime'
-        ? (str(row.synth_mode) as SessionConfig['synthMode'])
-        : 'async',
+    synthMode: str(row.synth_mode) === 'realtime' ? 'realtime' : 'async',
     endMode:
       str(row.end_mode) === 'stop' || str(row.end_mode) === 'forever'
         ? (str(row.end_mode) as SessionConfig['endMode'])
@@ -2297,15 +2293,15 @@ export class StorageService {
     this.db
       .prepare(
         `INSERT INTO draft_units (id, script_id, scene_id, variant_idx, seq, text, bit_type, delivery, speaker, rate, pitch, pause_after_ms, voice_id, audio_path,
-                                 status, error, source, sources, rendered, created_at, text_zh)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 status, error, source, sources, created_at, text_zh)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            scene_id = excluded.scene_id, variant_idx = excluded.variant_idx, seq = excluded.seq,
            text = excluded.text, bit_type = excluded.bit_type, delivery = excluded.delivery, speaker = excluded.speaker,
            rate = excluded.rate, pitch = excluded.pitch, pause_after_ms = excluded.pause_after_ms,
            voice_id = excluded.voice_id, audio_path = excluded.audio_path,
            status = excluded.status, error = excluded.error, source = excluded.source,
-           sources = excluded.sources, rendered = excluded.rendered, text_zh = excluded.text_zh`
+           sources = excluded.sources, text_zh = excluded.text_zh`
       )
       .run(
         u.id,
@@ -2326,7 +2322,6 @@ export class StorageService {
         u.error ?? null,
         u.source,
         JSON.stringify(u.sources),
-        u.rendered ? JSON.stringify(u.rendered) : null,
         u.createdAt,
         u.textZh ?? ''
       )
@@ -2335,13 +2330,6 @@ export class StorageService {
   /** 只改主播标识（不碰音频/文稿）：多人直播时改角色名不影响已合成产物 */
   draftUnitSetSpeaker(id: string, speaker: string): void {
     this.db.prepare('UPDATE draft_units SET speaker = ? WHERE id = ?').run(speaker, id)
-  }
-
-  /** 只更新预制音频资产（rendered 列）：生产入口/导入外部音频/stale 检测用，不动运行态字段 */
-  draftUnitSetRendered(id: string, rendered: RenderedAudioRef | null): void {
-    this.db
-      .prepare('UPDATE draft_units SET rendered = ? WHERE id = ?')
-      .run(rendered ? JSON.stringify(rendered) : null, id)
   }
 
   draftUnitDelete(id: string): void {
@@ -2417,16 +2405,10 @@ export class StorageService {
          UNION SELECT audio_path AS p FROM pool_items WHERE audio_path IS NOT NULL AND audio_path != ''
          UNION SELECT file_path AS p FROM material_files WHERE file_path IS NOT NULL AND file_path != ''`
     for (const row of this.db.prepare(union).all() as Record<string, unknown>[]) add(row.p)
-    for (const row of this.db
-      .prepare('SELECT rendered FROM draft_units WHERE rendered IS NOT NULL')
-      .all() as Record<string, unknown>[]) add(parseJson<RenderedAudioRef | null>(row.rendered, null)?.audioPath)
-    for (const row of this.db.prepare('SELECT scenes FROM project').all() as Record<string, unknown>[]) {
-      for (const scene of parseJson<ScriptScene[]>(row.scenes, [])) add(scene.rendered?.audioPath)
-    }
     return out
   }
 
-  /** 目录搬家后把失效的绝对路径改到当前目录（列、rendered JSON、场景 JSON 一起改） */
+  /** 目录搬家后把失效的绝对路径改到当前目录 */
   projectRewriteFilePath(oldPath: string, newPath: string): void {
     for (const sql of [
       'UPDATE draft_units SET audio_path = ? WHERE audio_path = ?',
@@ -2435,24 +2417,6 @@ export class StorageService {
       'UPDATE tts_cache SET path = ? WHERE path = ?'
     ]) {
       this.db.prepare(sql).run(newPath, oldPath)
-    }
-    for (const row of this.db
-      .prepare('SELECT id, rendered FROM draft_units WHERE rendered IS NOT NULL')
-      .all() as Record<string, unknown>[]) {
-      const rendered = parseJson<RenderedAudioRef | null>(row.rendered, null)
-      if (rendered?.audioPath !== oldPath) continue
-      this.db.prepare('UPDATE draft_units SET rendered = ? WHERE id = ?').run(JSON.stringify({ ...rendered, audioPath: newPath }), str(row.id))
-    }
-    for (const row of this.db.prepare('SELECT id, scenes FROM project').all() as Record<string, unknown>[]) {
-      const scenes = parseJson<ScriptScene[]>(row.scenes, [])
-      let changed = false
-      for (const scene of scenes) {
-        if (scene.rendered?.audioPath === oldPath) {
-          scene.rendered.audioPath = newPath
-          changed = true
-        }
-      }
-      if (changed) this.db.prepare('UPDATE project SET scenes = ? WHERE id = ?').run(JSON.stringify(scenes), str(row.id))
     }
   }
 
@@ -2518,7 +2482,6 @@ function rowToDraftUnit(r: Record<string, unknown>): DraftUnit {
     error: str(r.error) || undefined,
     source: str(r.source) === 'adopted' ? 'adopted' : 'initial',
     sources: parseJson<DraftUnit['sources']>(r.sources, []),
-    rendered: parseJson<DraftUnit['rendered']>(r.rendered, undefined),
     createdAt: num(r.created_at) ?? 0
   }
 }

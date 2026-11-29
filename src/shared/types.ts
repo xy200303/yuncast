@@ -177,6 +177,25 @@ export interface TtsModelSpec {
  * 语音合成的批量偏好。凭据、模型、实时开关都在 tts_connections 接入里（一条 = 一个服务商账号），
  * 合成时按生效音色的归属路由到对应接入（见 TtsService.route）：没有默认接入，也没有默认音色。
  */
+/** 收音质感预设：直播间现场麦（默认，复刻手机/领夹麦真实空间感） / 自然播客近讲 / 纯原始干声 */
+export const ACOUSTIC_PROFILES = ['live_mic', 'podcast', 'raw'] as const
+export type AcousticProfile = (typeof ACOUSTIC_PROFILES)[number]
+
+export const ACOUSTIC_PROFILE_META: Record<AcousticProfile, { label: string; desc: string }> = {
+  live_mic: {
+    label: '直播间现场麦（推荐）',
+    desc: '模拟手机/领夹麦现场收音：中频亲和、柔化电子高频毛刺、极轻室内早反射与连续微环境底噪'
+  },
+  podcast: {
+    label: '自然播客近讲',
+    desc: '线性 -16 LUFS 响度对齐 + 轻胸腔暖度 + 轻去齿音，适合知识口播与双人对谈'
+  },
+  raw: {
+    label: '纯原始干声',
+    desc: '仅修剪首尾死静音与防咔哒淡入淡出，不做 EQ 或空间染色'
+  }
+}
+
 export interface TtsConfig {
   /** 批量预合成队列：两次合成请求的最小间隔（毫秒）。0 = 跟随服务商默认（按官方限流文档配在 manifest 里：火山 50 / 百炼 400） */
   synthIntervalMs: number
@@ -184,12 +203,15 @@ export interface TtsConfig {
   synthRetries: number
   /** 上次「测试发音」成功的时间戳（预检里提示凭据可能失效，docs/07 §8.5） */
   lastTestAt: number
+  /** 收音质感预设（默认 live_mic 直播间现场麦） */
+  acousticProfile: AcousticProfile
 }
 
 export const DEFAULT_TTS_CONFIG: TtsConfig = {
   synthIntervalMs: 0,
   synthRetries: 2,
-  lastTestAt: 0
+  lastTestAt: 0,
+  acousticProfile: 'live_mic'
 }
 
 // ---------- 语音合成的服务商接入（一个条目 = 一个服务商 + 一份凭据 + 它的模型与参数） ----------
@@ -577,7 +599,9 @@ export function parseAppConfig(input: unknown): AppConfig {
       typeof ttsRow.synthRetries === 'number' && ttsRow.synthRetries >= 0
         ? Math.floor(ttsRow.synthRetries)
         : DEFAULT_TTS_CONFIG.synthRetries,
-    lastTestAt: typeof ttsRow.lastTestAt === 'number' ? ttsRow.lastTestAt : 0
+    lastTestAt: typeof ttsRow.lastTestAt === 'number' ? ttsRow.lastTestAt : 0,
+    acousticProfile:
+      ACOUSTIC_PROFILES.find((p) => p === ttsRow.acousticProfile) ?? DEFAULT_TTS_CONFIG.acousticProfile
   }
   const triggerRow =
     row.trigger && typeof row.trigger === 'object' ? (row.trigger as Record<string, unknown>) : {}
@@ -800,7 +824,7 @@ export const SESSION_PRESETS: {
     label: '有声书 / 播客',
     example: '一期定了就不改',
     contentSource: 'script',
-    synthMode: 'pre',
+    synthMode: 'async',
     endMode: 'stop'
   },
   {
@@ -824,15 +848,15 @@ export const SESSION_PRESETS: {
     label: '宣讲 / 发布',
     example: '展会循环讲解',
     contentSource: 'script',
-    synthMode: 'pre',
+    synthMode: 'async',
     endMode: 'loop'
   }
 ]
 
 /** 内容来源：本场话术（有限）/ 边播边无限生成 */
 export type SessionContentSource = 'script' | 'infinite'
-/** 合成时机：预合成 / 异步边播边合 / 实时流式 */
-export type SessionSynthMode = 'pre' | 'async' | 'realtime'
+/** 合成时机：异步边播边合 / 实时流式 */
+export type SessionSynthMode = 'async' | 'realtime'
 /** 收尾方式：一遍播完停 / 循环返场 / 一直播下去 */
 export type SessionEndMode = 'stop' | 'loop' | 'forever'
 
@@ -841,13 +865,12 @@ export type SessionEndMode = 'stop' | 'loop' | 'forever'
  * 本场音色、话术语言、三个播出开关、互动开关都在这里定；资产之间零引用。
  * 每次开播必须人点确认生成一条，字段可预填上一次的值。
  */
-/** 本场的播出节奏（由内容来源 + 合成时机推导；资产不再存 broadcastMode） */
+/** 本场的播出节奏（由内容来源推导） */
 export function broadcastModeOf(
-  session: Pick<SessionConfig, 'contentSource' | 'synthMode'> | null | undefined
+  session: Pick<SessionConfig, 'contentSource'> | null | undefined
 ): BroadcastMode {
   if (!session) return 'rolling'
   if (session.contentSource === 'infinite') return 'improvised'
-  if (session.synthMode === 'pre') return 'prepared'
   return 'rolling'
 }
 
@@ -1327,33 +1350,6 @@ export interface Trigger {
 
 export type TriggerInput = Omit<Trigger, 'id'> & { id?: string }
 
-// ---------- 预制音频资产（docs/10 §9.6 RenderedAudioRef） ----------
-
-/** 预制音频状态；stale = 文稿已改、音频与当前文稿不一致（文件保留，不删） */
-export type RenderedAudioStatus = 'pending' | 'synthesizing' | 'ready' | 'failed' | 'stale'
-
-/**
- * 预制音频引用：预制节目的正式产物，挂在 Scene（整章/整期）或 DraftUnit（段）上。
- * 与 DraftUnit.audioPath/status 的分工：后者是滚动合成的运行态字段；rendered 是长期资产，
- * 应用重启不随播出队列清理。开始预制合成时把本场音色冻结成快照写进来，
- * 之后改音色不改写已有 rendered。
- */
-export interface RenderedAudioRef {
-  audioPath: string
-  durationMs?: number
-  status: RenderedAudioStatus
-  /** 合成时冻结的完整声音快照；换音色不改写。外部音频记 'external' */
-  ttsConnectionId: string
-  ttsModelId: string
-  /** 音色或角色表的指纹（冻结快照的一部分） */
-  voiceOrCastFingerprint: string
-  /** 合成时的文稿指纹（shared/fingerprint，含节目级风格指令盐）；与当前文稿不一致 → stale */
-  sourceFingerprint: string
-  /** true = 用户导入的外部音频（跳过 TTS，不参与重新合成） */
-  external?: boolean
-  error?: string
-}
-
 // ---------- 剧本与场景（docs/01 §4） ----------
 
 export interface ScriptScene {
@@ -1365,8 +1361,6 @@ export interface ScriptScene {
   keyPoints: string
   /** 预计时长（分钟） */
   estDurationMin: number
-  /** 整章/整期预制音频（预制节目；存在 scripts.scenes JSON 内，docs/10 §9.6） */
-  rendered?: RenderedAudioRef
 }
 
 /**
@@ -1406,7 +1400,7 @@ export const CONTENT_TYPE_LABELS: Record<ContentType, string> = {
 }
 
 /** 播出方式：现场发挥=无底稿实时说 / 边播边准备=滚动合成窗口 / 全部做好再播=预制全量合成 */
-export type BroadcastMode = 'improvised' | 'rolling' | 'prepared'
+export type BroadcastMode = 'improvised' | 'rolling'
 
 /**
  * 节目语言（多语言节目/跨境电商用）：影响写稿语言、TTS 语种提示与标记编译。
@@ -1575,8 +1569,6 @@ export interface DraftUnit {
   synthVoice?: string
   status: DraftUnitStatus
   error?: string
-  /** 预制音频资产（预制节目的正式产物，docs/10 §9.6）；滚动节目的段音频继续用 audioPath/status */
-  rendered?: RenderedAudioRef
   /** initial=生成时产出；adopted=复盘采纳的现场改写版（docs/07 §5.5） */
   source: 'initial' | 'adopted'
   sources: DraftUnitSource[]
@@ -1619,41 +1611,16 @@ export interface LaunchResult {
   /** 引擎开播成功但导演会话没起来（模型挂了等）：照播存量，会话就位后恢复 */
   warning?: string
   error?: string
-  /** 预制节目正式播放门禁结果（broadcastMode=prepared 时带上；未通过时 ok=false 且不静默跳过） */
-  gate?: ProgramGateResult
 }
-
-// ---------- 预制音频：生产入口与播放门禁（docs/10 §7.5-§7.9） ----------
 
 /** 节目音频进度（节目内进度展示 + get_program 工具的音频统计） */
 export interface ProgramAudioProgress {
-  /** 合成单元总数（reading/conversation/roleplay=章，solo=段） */
   total: number
   ready: number
   synthesizing: number
   pending: number
   failed: number
   stale: number
-}
-
-/** 门禁未通过单元的明细 */
-export interface ProgramGateFailure {
-  unitKind: 'scene' | 'draftUnit'
-  unitId: string
-  title: string
-  status: RenderedAudioStatus | 'missing'
-  /** 中文原因（限流/文件丢失/文稿已修改…） */
-  reason: string
-}
-
-/**
- * 预制节目正式播放门禁结果（docs/10 §7.8）：所有单元 ready + 文件存在 + 指纹一致才算通过。
- * 不通过时调用方拿这个结构给用户三选项：继续生成 / 重试失败 / 仅播放已完成部分。
- */
-export interface ProgramGateResult extends ProgramAudioProgress {
-  ok: boolean
-  programId: string
-  failures: ProgramGateFailure[]
 }
 
 /** 统一音频生产入口（program:produce-audio / produce_program_audio 工具）的返回 */

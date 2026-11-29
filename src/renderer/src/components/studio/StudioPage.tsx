@@ -9,24 +9,17 @@ import {
   ClipboardPaste,
   Download,
   Loader2,
+  Mic2,
   Play,
   Plus,
   Radio,
   Sparkles,
   Square,
-  Trash2,
   Users,
   X
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle
-} from '@/components/ui/dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -35,8 +28,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import {
   Select,
@@ -48,11 +39,9 @@ import {
 import { cn } from '@/lib/utils'
 import { AssetStaleBanner } from '../AssetStaleBanner'
 import { DirectorConsole } from '../DirectorConsole'
-import { UnifiedVoicePicker } from '../UnifiedVoicePicker'
-import { SpeakerPicker } from '../live/SpeakerPicker'
-import { TtsAdvancedParams } from '../live/TtsAdvancedParams'
 import { AudioCloneDialog } from '../live/AudioCloneDialog'
 import { ScriptBlock, speakerAccentColor } from './ScriptBlock'
+import { StudioModals, type RoleModalTarget } from './StudioModals'
 import { STYLE_PACKS, type StylePack } from './stylePacks'
 import { useAppStore, selectLlmReady } from '../../stores/useAppStore'
 import { useLiveStore } from '../../stores/useLiveStore'
@@ -64,6 +53,7 @@ import {
   CONTENT_TYPE_LABELS,
   DEFAULT_SESSION_CONFIG,
   PROGRAM_LANGUAGE_LABELS,
+  type AcousticProfile,
   type ContentType,
   type DraftUnit,
   type Program,
@@ -82,34 +72,11 @@ const CONTENT_TYPES = (Object.keys(CONTENT_TYPE_LABELS) as ContentType[]).map((v
   label: CONTENT_TYPE_LABELS[value]
 }))
 
-/** 解析「词=读音」多行词典文本 */
-function parsePronunciationDict(raw: string): Record<string, string> {
-  const dict: Record<string, string> = {}
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim()
-    if (!trimmed || trimmed.startsWith('#')) continue
-    const sep = trimmed.indexOf('=') >= 0 ? '=' : trimmed.indexOf('→') >= 0 ? '→' : ':'
-    const idx = trimmed.indexOf(sep)
-    if (idx <= 0) continue
-    const k = trimmed.slice(0, idx).trim()
-    const v = trimmed.slice(idx + 1).trim()
-    if (k && v) dict[k] = v
-  }
-  return dict
-}
-
-function formatPronunciationDict(dict?: Record<string, string>): string {
-  if (!dict) return ''
-  return Object.entries(dict)
-    .map(([k, v]) => `${k}=${v}`)
-    .join('\n')
-}
-
-type RoleModalTarget =
-  | { mode: 'main' }
-  | { mode: 'edit'; name: string }
-  | { mode: 'create' }
-  | null
+const ACOUSTIC_PROFILES: { value: AcousticProfile; label: string; hint: string }[] = [
+  { value: 'live_mic', label: '现场麦', hint: '直播间现场麦 · 轻微房感与齿音收敛，最像真人开播' },
+  { value: 'podcast', label: '播客麦', hint: '自然播客近讲 · 温暖清晰，适合播客与知识口播' },
+  { value: 'raw', label: '纯干声', hint: '纯原始干声 · 仅做响度归一化，保留原音色质感' }
+]
 
 /**
  * 极简文档式「工作台」：
@@ -119,6 +86,8 @@ type RoleModalTarget =
  */
 export function StudioPage() {
   const activeProgramId = useAppStore((s) => s.config.live.activeProgramId)
+  const acousticProfile: AcousticProfile = useAppStore((s) => s.config.tts.acousticProfile ?? 'live_mic')
+  const saveConfig = useAppStore((s) => s.saveConfig)
   const connections = useAppStore((s) => s.connections)
   const director = useAppStore((s) => s.config.director)
   const voices = useAppStore((s) => s.voices)
@@ -156,23 +125,10 @@ export function StudioPage() {
   const [pasteContent, setPasteContent] = useState('')
   const [cloneOpen, setCloneOpen] = useState(false)
 
-  // 角色配置弹窗（点主讲 / 点任意角色 / 点 +加角色 统一打开）
+  // 三组弹窗开关（内部表单状态由 StudioModals 管理）
   const [roleModal, setRoleModal] = useState<RoleModalTarget>(null)
-  const [roleDraftName, setRoleDraftName] = useState('')
-  const [roleDraftVoice, setRoleDraftVoice] = useState('')
-
-  // 发音词典弹窗
   const [dictModalOpen, setDictModalOpen] = useState(false)
-  const [dictText, setDictText] = useState('')
-
-  // 单段调音弹窗
   const [tuneUnit, setTuneUnit] = useState<DraftUnit | null>(null)
-  const [segVoice, setSegVoice] = useState('')
-  const [segDelivery, setSegDelivery] = useState('')
-  const [segRate, setSegRate] = useState('')
-  const [segPitch, setSegPitch] = useState('')
-  const [segExtraParams, setSegExtraParams] = useState<Record<string, string | number>>({})
-  const [segSynthBusy, setSegSynthBusy] = useState(false)
 
   const continuousRef = useRef(false)
   continuousRef.current = continuousPlay
@@ -197,7 +153,6 @@ export function StudioPage() {
     ])
     setScenes(sceneList ?? [])
     setSession(sess)
-    setDictText(formatPronunciationDict(sess?.pronunciationDict))
     setBrief((prev) => prev || current.theme || '')
     await loadDrafts(current.id)
   }, [activeProgramId, loadDrafts])
@@ -254,46 +209,9 @@ export function StudioPage() {
     [program, session]
   )
 
-  // 打开角色配置弹窗
-  const openMainRoleModal = () => {
-    setRoleModal({ mode: 'main' })
-  }
-
-  const openEditRoleModal = (name: string) => {
-    setRoleDraftName(name)
-    setRoleDraftVoice(session?.speakerVoices?.[name] ?? '')
-    setRoleModal({ mode: 'edit', name })
-  }
-
-  const openCreateRoleModal = () => {
-    setRoleDraftName('')
-    setRoleDraftVoice('')
-    setRoleModal({ mode: 'create' })
-  }
-
-  const saveRoleModal = async () => {
-    if (!roleModal || roleModal.mode === 'main') {
-      setRoleModal(null)
-      return
-    }
-    const nextName = roleDraftName.trim()
-    if (!nextName) {
-      toast.error('请先填写角色名')
-      return
-    }
-    if (nextName === '主讲') {
-      toast.info('「主讲」请直接点击顶栏的「主讲」胶囊配置')
-      return
-    }
-    const current = { ...(session?.speakerVoices ?? {}) }
-    if (roleModal.mode === 'edit' && roleModal.name !== nextName) {
-      delete current[roleModal.name]
-    }
-    current[nextName] = roleDraftVoice.trim()
-    await updateSession({ speakerVoices: current })
-    setRoleModal(null)
-    toast.success(roleModal.mode === 'create' ? `已添加角色「${nextName}」` : `已保存角色「${nextName}」`)
-  }
+  const openMainRoleModal = () => setRoleModal({ mode: 'main' })
+  const openEditRoleModal = (name: string) => setRoleModal({ mode: 'edit', name })
+  const openCreateRoleModal = () => setRoleModal({ mode: 'create' })
 
   const removeRoleFromModal = async (name: string) => {
     const next = { ...(session?.speakerVoices ?? {}) }
@@ -303,13 +221,12 @@ export function StudioPage() {
     toast.success(`已移除角色「${name}」`)
   }
 
-  const openTuneModal = (unit: DraftUnit) => {
-    setTuneUnit(unit)
-    setSegVoice(unit.voiceId ?? '')
-    setSegDelivery(unit.delivery ?? '')
-    setSegRate(unit.rate ? String(unit.rate) : '')
-    setSegPitch(unit.pitch ? String(unit.pitch) : '')
-    setSegExtraParams({})
+  const switchAcousticProfile = async (next: AcousticProfile) => {
+    await saveConfig({ tts: { acousticProfile: next } })
+    const meta = ACOUSTIC_PROFILES.find((p) => p.value === next)
+    toast.success(`收音质感已切换为「${meta?.label ?? next}」`, {
+      description: meta?.hint
+    })
   }
 
   const switchContentType = async (nextType: ContentType) => {
@@ -520,7 +437,7 @@ export function StudioPage() {
 
   const playUnitFrom = useCallback(
     (unit: DraftUnit, chain = false) => {
-      const audioPath = unit.audioPath || unit.rendered?.audioPath
+      const audioPath = unit.audioPath
       if (!audioPath) {
         toast.info('这段还没配音，点左侧图标或下方「一键配音」即可生成')
         return
@@ -547,7 +464,7 @@ export function StudioPage() {
           const idx = drafts.findIndex((d) => d.id === curId)
           const nextReady = drafts
             .slice(idx + 1)
-            .find((d) => Boolean(d.audioPath || d.rendered?.audioPath))
+            .find((d) => Boolean(d.audioPath))
           if (nextReady) playUnitFrom(nextReady, true)
           else setContinuousPlay(false)
         }
@@ -601,7 +518,7 @@ export function StudioPage() {
     let ready = 0
     for (const d of drafts) {
       chars += stripSpeechTags(d.text).trim().length
-      if ((d.status === 'ready' && d.audioPath) || (d.rendered?.status === 'ready' && d.rendered?.audioPath)) {
+      if (d.status === 'ready' && d.audioPath) {
         ready++
       }
     }
@@ -813,14 +730,35 @@ export function StudioPage() {
             </div>
           )}
 
+          {/* 收音质感预设（默认：直播间现场麦） */}
+          <Select
+            value={acousticProfile}
+            onValueChange={(v) => void switchAcousticProfile(v as AcousticProfile)}
+          >
+            <SelectTrigger
+              className="h-7 w-auto min-w-[88px] shrink-0 gap-1 border-border/70 text-xs"
+              title={ACOUSTIC_PROFILES.find((p) => p.value === acousticProfile)?.hint ?? '收音质感预设'}
+            >
+              <Mic2 className="size-3 text-muted-foreground" />
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {ACOUSTIC_PROFILES.map((p) => (
+                <SelectItem key={p.value} value={p.value}>
+                  <span className="font-medium">{p.label}</span>
+                  <span className="ml-1.5 text-[11px] text-muted-foreground">
+                    {p.value === 'live_mic' ? '推荐' : p.value === 'podcast' ? '近讲' : '原声'}
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
           <span className="h-3.5 w-px shrink-0 bg-border" />
 
           <button
             type="button"
-            onClick={() => {
-              setDictText(formatPronunciationDict(session?.pronunciationDict))
-              setDictModalOpen(true)
-            }}
+            onClick={() => setDictModalOpen(true)}
             title="管理多音字与专有名词发音词典"
             className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
@@ -1118,7 +1056,7 @@ export function StudioPage() {
                               if (res.ok && program) await loadDrafts(program.id)
                             }}
                             onPlayToggle={() => playUnitFrom(unit, false)}
-                            onTune={() => openTuneModal(unit)}
+                            onTune={() => setTuneUnit(unit)}
                             onSynthesize={async () => {
                               const res = await window.api.draftUnit.synthesize(unit.id)
                               if (!res.ok) toast.error('配音失败', { description: res.error })
@@ -1128,6 +1066,7 @@ export function StudioPage() {
                               }
                             }}
                             onPolish={(mode) => polishUnit(unit, mode)}
+                            onRewrite={(instruction) => window.api.draftUnit.rewrite(unit.id, instruction)}
                             onDelete={async () => {
                               const res = await window.api.draftUnit.remove(unit.id)
                               if (!res.ok) toast.error('删除失败', { description: res.error })
@@ -1138,7 +1077,6 @@ export function StudioPage() {
                             }}
                             onAddPronunciation={async (word, reading) => {
                               const nextDict = { ...(session?.pronunciationDict ?? {}), [word]: reading }
-                              setDictText(formatPronunciationDict(nextDict))
                               await updateSession({ pronunciationDict: nextDict })
                             }}
                           />
@@ -1237,7 +1175,7 @@ export function StudioPage() {
                       setPlayingId('')
                       audition.stop()
                     } else {
-                      const first = drafts.find((d) => Boolean(d.audioPath || d.rendered?.audioPath))
+                      const first = drafts.find((d) => Boolean(d.audioPath))
                       if (first) playUnitFrom(first, true)
                     }
                   }}
@@ -1326,292 +1264,26 @@ export function StudioPage() {
         )}
       </div>
 
-      {/* 1. 角色配置弹窗（主讲配置 / 编辑角色 / 新增角色 统一弹窗，宽敞不拥挤） */}
-      <Dialog open={Boolean(roleModal)} onOpenChange={(o) => !o && setRoleModal(null)}>
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>
-              {roleModal?.mode === 'main'
-                ? '主讲声音与全场风格'
-                : roleModal?.mode === 'create'
-                  ? '新增角色'
-                  : `角色配置 · ${roleModal?.name ?? ''}`}
-            </DialogTitle>
-          </DialogHeader>
-
-          {roleModal?.mode === 'main' ? (
-            <div className="space-y-4 py-1">
-              <div className="space-y-1.5">
-                <Label className="text-xs font-medium">主讲默认声音</Label>
-                <UnifiedVoicePicker
-                  voiceId={session?.voiceId ?? ''}
-                  onPick={(voiceId) => void updateSession({ voiceId })}
-                  placeholder="选择一个默认主播声音"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label className="text-xs font-medium">整体说话风格（≤100 字）</Label>
-                <Input
-                  className="h-9 text-sm"
-                  value={session?.instruction ?? ''}
-                  placeholder="如：自然松弛、像和朋友聊天"
-                  onChange={(e) =>
-                    setSession((prev) =>
-                      prev ? { ...prev, instruction: e.target.value.slice(0, 100) } : prev
-                    )
-                  }
-                  onBlur={() => void updateSession({ instruction: session?.instruction ?? '' })}
-                />
-              </div>
-
-              {session?.styleDna?.trim() && (
-                <div className="space-y-1.5 rounded-lg border border-primary/20 bg-primary/[0.04] p-3 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium text-primary">说话风格 DNA</span>
-                    <button
-                      type="button"
-                      className="inline-flex items-center gap-0.5 text-muted-foreground hover:text-destructive"
-                      onClick={() => void updateSession({ styleDna: '' })}
-                    >
-                      <Trash2 className="size-3" />
-                      清除
-                    </button>
-                  </div>
-                  <p className="whitespace-pre-line leading-relaxed text-muted-foreground">
-                    {session.styleDna}
-                  </p>
-                </div>
-              )}
-
-              <div className="space-y-1.5">
-                <Label className="text-xs font-medium">模型专属高级参数</Label>
-                <div className="rounded-lg border bg-muted/20 p-3">
-                  <TtsAdvancedParams
-                    voiceId={session?.voiceId ?? ''}
-                    values={session?.ttsParams ?? {}}
-                    onChange={(ttsParams) => void updateSession({ ttsParams })}
-                    hideKeys={['instruction']}
-                  />
-                </div>
-              </div>
-            </div>
-          ) : roleModal ? (
-            <div className="space-y-4 py-1">
-              <div className="space-y-1.5">
-                <Label className="text-xs font-medium">角色名称</Label>
-                <Input
-                  autoFocus
-                  className="h-9 text-sm"
-                  placeholder="如：搭档 / 嘉宾 / 助播 / 女主播"
-                  value={roleDraftName}
-                  onChange={(e) => setRoleDraftName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && roleDraftName.trim()) void saveRoleModal()
-                  }}
-                />
-                {roleModal.mode === 'create' && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {(['搭档', '嘉宾', '助播', '女主播', '男主播'] as const)
-                      .filter((preset) => !speakers.includes(preset))
-                      .map((preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => setRoleDraftName(preset)}
-                          className="rounded-md border border-dashed bg-background px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-primary/45 hover:text-primary"
-                        >
-                          + {preset}
-                        </button>
-                      ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="space-y-1.5">
-                <Label className="text-xs font-medium">专属声音</Label>
-                <p className="text-[11.5px] text-muted-foreground">
-                  写稿与多人直播时，凡是这个角色开口都会自动使用这里选的声音
-                </p>
-                <UnifiedVoicePicker
-                  voiceId={roleDraftVoice}
-                  onPick={setRoleDraftVoice}
-                  emptyLabel="跟随主讲默认声音"
-                  placeholder="为这个角色挑选一个声音"
-                />
-              </div>
-            </div>
-          ) : null}
-
-          <DialogFooter className="flex items-center justify-between sm:justify-between">
-            {roleModal?.mode === 'edit' && roleModal.name in (session?.speakerVoices ?? {}) ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                onClick={() => void removeRoleFromModal(roleModal.name)}
-              >
-                <Trash2 className="size-3.5" />
-                移除角色
-              </Button>
-            ) : (
-              <span />
-            )}
-            <div className="flex items-center gap-2">
-              {roleModal?.mode === 'main' ? (
-                <Button size="sm" onClick={() => setRoleModal(null)}>
-                  完成
-                </Button>
-              ) : (
-                <>
-                  <Button variant="ghost" size="sm" onClick={() => setRoleModal(null)}>
-                    取消
-                  </Button>
-                  <Button size="sm" disabled={!roleDraftName.trim()} onClick={() => void saveRoleModal()}>
-                    {roleModal?.mode === 'create' ? '添加角色' : '保存配置'}
-                  </Button>
-                </>
-              )}
-            </div>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* 2. 发音词典弹窗 */}
-      <Dialog open={dictModalOpen} onOpenChange={setDictModalOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>多音字 / 专有名词发音词典</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-2 py-1">
-            <p className="text-xs text-muted-foreground">
-              每行一条，用等号分隔（如 <code className="font-mono">BMW=宝马</code>、<code className="font-mono">3系=三系</code>）。仅影响语音合成念法，不修改台本展示原文。
-            </p>
-            <Textarea
-              autoFocus
-              rows={7}
-              className="font-mono text-xs leading-relaxed"
-              placeholder={'BMW=宝马\n3系=三系\n重装=重装'}
-              value={dictText}
-              onChange={(e) => setDictText(e.target.value)}
-            />
-          </div>
-          <DialogFooter>
-            <Button variant="ghost" size="sm" onClick={() => setDictModalOpen(false)}>
-              取消
-            </Button>
-            <Button
-              size="sm"
-              onClick={async () => {
-                await updateSession({ pronunciationDict: parsePronunciationDict(dictText) })
-                setDictModalOpen(false)
-                toast.success('发音词典已保存')
-              }}
-            >
-              保存词典
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* 3. 单段调音弹窗 */}
-      <Dialog open={Boolean(tuneUnit)} onOpenChange={(o) => !o && setTuneUnit(null)}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>单段声音与语气微调</DialogTitle>
-          </DialogHeader>
-          {tuneUnit && (
-            <div className="space-y-3.5 py-1">
-              <div className="space-y-1.5">
-                <Label className="text-xs text-muted-foreground">本段音色（留空 = 跟随主讲/角色）</Label>
-                <SpeakerPicker value={segVoice} onChange={setSegVoice} placeholder="跟随本场默认" />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label className="text-xs text-muted-foreground">本段说话语气</Label>
-                <Textarea
-                  rows={2}
-                  className="text-xs"
-                  value={segDelivery}
-                  placeholder="如：压低声音像说悄悄话，报价格前停一拍"
-                  onChange={(e) => setSegDelivery(e.target.value)}
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="space-y-1">
-                  <Label className="text-xs text-muted-foreground">语速（0.85~1.3）</Label>
-                  <Input
-                    className="h-8 text-xs"
-                    value={segRate}
-                    placeholder="默认 1.0"
-                    onChange={(e) => setSegRate(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label className="text-xs text-muted-foreground">音调（0.9~1.1）</Label>
-                  <Input
-                    className="h-8 text-xs"
-                    value={segPitch}
-                    placeholder="默认 1.0"
-                    onChange={(e) => setSegPitch(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="rounded-lg border bg-muted/20 p-3">
-                <TtsAdvancedParams
-                  voiceId={segVoice.trim() || session?.voiceId || ''}
-                  values={segExtraParams}
-                  onChange={setSegExtraParams}
-                  hideKeys={['instruction', 'rate', 'speech_rate', 'pitch']}
-                />
-              </div>
-            </div>
-          )}
-          <DialogFooter>
-            <Button variant="ghost" size="sm" onClick={() => setTuneUnit(null)}>
-              取消
-            </Button>
-            <Button
-              size="sm"
-              disabled={segSynthBusy || !tuneUnit}
-              onClick={async () => {
-                if (!tuneUnit) return
-                setSegSynthBusy(true)
-                try {
-                  const emotionVal =
-                    typeof segExtraParams.emotion === 'string' && segExtraParams.emotion.trim()
-                      ? segExtraParams.emotion.trim()
-                      : undefined
-                  const res = await window.api.draftUnit.synthesize(
-                    tuneUnit.id,
-                    segVoice.trim() || undefined,
-                    {
-                      delivery: segDelivery.trim(),
-                      rate: segRate.trim() ? Number(segRate) : undefined,
-                      pitch: segPitch.trim() ? Number(segPitch) : undefined,
-                      emotion: emotionVal,
-                      ttsParams: Object.keys(segExtraParams).length > 0 ? segExtraParams : undefined
-                    }
-                  )
-                  if (!res.ok) toast.error('配音失败', { description: res.error })
-                  else if (program) {
-                    await loadDrafts(program.id)
-                    setTuneUnit(null)
-                    toast.success('本段已按新参数重新配音')
-                  }
-                } finally {
-                  setSegSynthBusy(false)
-                }
-              }}
-            >
-              {segSynthBusy ? <Loader2 className="size-3.5 animate-spin" /> : <AudioWaveform className="size-3.5" />}
-              保存并配音本段
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {/* 1~3. 角色配置 / 发音词典 / 单段调音弹窗 */}
+      <StudioModals
+        program={program}
+        session={session}
+        speakers={speakers}
+        roleModal={roleModal}
+        onCloseRoleModal={() => setRoleModal(null)}
+        dictModalOpen={dictModalOpen}
+        onDictModalOpenChange={setDictModalOpen}
+        tuneUnit={tuneUnit}
+        onCloseTuneModal={() => setTuneUnit(null)}
+        onSessionInstructionChange={(instruction) =>
+          setSession((prev) => (prev ? { ...prev, instruction } : prev))
+        }
+        onUpdateSession={updateSession}
+        onRemoveRole={removeRoleFromModal}
+        onDraftsChanged={async () => {
+          if (program) await loadDrafts(program.id)
+        }}
+      />
 
       {/* 4. 一键音频复刻弹窗 */}
       <AudioCloneDialog

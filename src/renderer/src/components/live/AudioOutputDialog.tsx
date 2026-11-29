@@ -1,17 +1,25 @@
 import { useEffect, useState } from 'react'
-import { Volume2 } from 'lucide-react'
+import { Mic2, Volume2 } from 'lucide-react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 import { listOutputDevices, syncOutputDevices, type OutputDevice } from '../../audio/outputDevice'
 import { useAppStore } from '../../stores/useAppStore'
+import type { AcousticProfile } from '../../../../shared/types'
+
+const ACOUSTIC_OPTIONS: { id: AcousticProfile; label: string; desc: string }[] = [
+  { id: 'live_mic', label: '直播间现场麦', desc: '轻微房感 + 齿音收敛 + 连续物理微底噪（带货推荐）' },
+  { id: 'podcast', label: '自然播客近讲', desc: '温暖近讲人声 + 极轻空间空气感' },
+  { id: 'raw', label: '纯原始干声', desc: '仅线性响度对齐，不加房感底噪' }
+]
 
 /**
- * 声音输出弹窗：多设备独立开关与音量滑块（可同时输出给本机监听 + 虚拟声卡）。
+ * 声音输出弹窗：收音质感预设 + 多设备独立开关与音量滑块（可同时输出给本机监听 + 虚拟声卡）。
  */
 export function AudioOutputDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const stream = useAppStore((state) => state.config.stream)
+  const acousticProfile: AcousticProfile = useAppStore((state) => state.config.tts.acousticProfile ?? 'live_mic')
   const saveConfig = useAppStore((state) => state.saveConfig)
   const [devices, setDevices] = useState<OutputDevice[]>([])
 
@@ -63,7 +71,38 @@ export function AudioOutputDialog({ open, onOpenChange }: { open: boolean; onOpe
             可同时勾选多个设备（如扬声器监听 + 虚拟声卡推给直播伴侣）
           </p>
         </DialogHeader>
-        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-6 py-4">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-6 py-4">
+          {/* 收音质感与连续房感预设（实时生效） */}
+          <div className="space-y-2 rounded-xl border bg-muted/15 p-3">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <Mic2 className="size-3.5 text-primary" />
+              <span>收音质感与现场房感</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {ACOUSTIC_OPTIONS.map((opt) => {
+                const active = acousticProfile === opt.id
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => void saveConfig({ tts: { acousticProfile: opt.id } })}
+                    className={cn(
+                      'rounded-lg border px-2 py-1.5 text-xs transition-colors',
+                      active
+                        ? 'border-primary/45 bg-primary/10 font-medium text-primary'
+                        : 'border-border/70 bg-background text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                )
+              })}
+            </div>
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              {ACOUSTIC_OPTIONS.find((o) => o.id === acousticProfile)?.desc}
+            </p>
+          </div>
+
           {options.map((device) => {
             const volume = enabled.get(device.deviceId)
             const on = volume !== undefined

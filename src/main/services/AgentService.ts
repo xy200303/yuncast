@@ -34,7 +34,6 @@ import type { SpeechPool } from './SpeechPool'
 import type { ConnectorService } from './ConnectorService'
 import type { PromptTemplateService } from './PromptTemplateService'
 import type { KnowledgeService } from './KnowledgeService'
-import type { MemoryService } from './MemoryService'
 import type { ScriptService } from './ScriptService'
 import type { DraftUnitService } from './DraftUnitService'
 import { buildAgentRagTools } from './tools/catalog'
@@ -56,7 +55,6 @@ import type { VoiceService } from './VoiceService'
 import type { TriggerRuntime } from './TriggerRuntime'
 import type { StreamService } from './stream/StreamService'
 import type { ExportService } from './ExportService'
-import type { RecordingService } from './RecordingService'
 
 /**
  * 导演 Agent（单脑架构）：唯一话术生产者。恒定导演身份，从不开口——
@@ -212,7 +210,6 @@ export class AgentService {
   getStream: (() => StreamService | null) | null = null
   /** 节目音频导出（export_program 工具；ExportService 生于 Agent 之后，由 index.ts 接上） */
   getExporter: (() => ExportService | null) | null = null
-  getRecorder: (() => RecordingService | null) | null = null
   /** 紧急停止总闸（emergency_stop 工具）：index.ts 接上——掐声音 + 停播放循环 + 停会话 */
   onEmergencyStop: (() => Promise<void>) | null = null
   /** 当前场次 id（场记；ProgramPlaybackService.launch 开播时写入）：下播复盘摘要挂到这场 */
@@ -316,7 +313,6 @@ export class AgentService {
     private readonly pool: SpeechPool,
     private readonly prompts: PromptTemplateService,
     private readonly knowledge: KnowledgeService,
-    private readonly memory: MemoryService,
     private readonly script: ScriptService,
     private readonly draftUnits: DraftUnitService,
     private readonly broadcast: (status: AgentStatus) => void,
@@ -683,20 +679,13 @@ export class AgentService {
     if (!this.liveActive) return
     // 暂停期间评论只进事件队列（EventBus 已记下），不进收件箱不派给 LLM（同 docs/07 §8.5 人工接管的处理）
     if (this.speakingPaused) return
-    // 先查画像（老粉识别），再记一次互动——节目关了直播事件也照记：不打扰主播，但观众资产照攒
-    const known = this.memory.lookupViewer(comment.author)
-    const isQuestion = /[?？]$/.test(comment.content.trim())
-    this.memory.touchViewer(comment.author, isQuestion ? comment.content : undefined)
-    // 节目关闭了直播事件：评论根本不派给主播，全身心演自己的
     if (!this.currentProgramGate().allowLiveEvents) return
-    const profileHint = known ? `老粉：${this.memory.describeViewer(known)}` : '新观众'
-    // 进收件箱：去重/过滤/归组/聚合唤醒由收件箱统一管，攒成一批才唤醒主播
     this.inbox.push({
       connectorEventId: comment.id,
       kind: 'comment',
       author: comment.author,
       content: comment.content,
-      profileHint
+      profileHint: '观众'
     })
   }
 
@@ -1143,6 +1132,84 @@ export class AgentService {
     return { ok: true, text: cleaned }
   }
 
+  /**
+   * 单卡原地 AI 改写预览（不立即落库、不污染导演对话历史）：
+   * 带上紧邻前后各 1 段上下文 + 本场 Style DNA + 自由改写指令，返回候选文本供前端红绿 Diff 预览，
+   * 用户点「接受」后再正式保存并重合成。
+   */
+  async rewriteDraftUnit(
+    unitId: string,
+    instruction: string
+  ): Promise<{ ok: true; text: string; textZh?: string } | { ok: false; error: string }> {
+    const promptGoal = instruction.trim()
+    if (!promptGoal) return { ok: false, error: '先写一句改写要求' }
+    const unit = this.storage.draftUnitGet(unitId)
+    if (!unit) return { ok: false, error: '底稿不存在' }
+    const resolved = resolveModelForDirector(this.storage, this.storage.getConfig().director)
+    const { model, apiKey } = await prepareLlmModel(resolved)
+    const session = this.storage.sessionConfigLatest(unit.programId)
+    const styleDna = session?.styleDna?.trim()
+    const isCrossBorder = Boolean(
+      session?.language && session.language !== 'auto' && session.language !== 'Chinese'
+    )
+
+    const all = this.storage.draftUnitList(unit.programId)
+    const idx = all.findIndex((item) => item.id === unit.id)
+    const prevText = idx > 0 ? all[idx - 1].text.trim().slice(-120) : ''
+    const nextText = idx >= 0 && idx < all.length - 1 ? all[idx + 1].text.trim().slice(0, 120) : ''
+
+    const systemPrompt = isCrossBorder
+      ? `你是资深跨境直播口播编辑。严格按要求改写指定段落，播报语言保持 ${session?.language}。只输出一个 JSON 对象（不要代码块、不要解释）：{"text":"改写后的外语播报正文","textZh":"对应中文对照翻译"}。严禁篡改原稿中的任何价格、参数、优惠数字。`
+      : '你是资深中文直播口播与播客台本编辑。严格按用户指令改写这段台词：6~14 字自然短气口，禁用分号/冒号与播音腔，严禁篡改任何价格、参数、优惠数字。只输出改写后的最终口播正文，不要解释、不要加引号、不要加标题或前缀。'
+
+    const userPrompt =
+      `改写指令：${promptGoal}\n` +
+      (styleDna ? `\n参考说话风格 DNA：\n${styleDna}\n` : '') +
+      (prevText ? `\n前一段语境（仅供衔接，不要重写）：${prevText}` : '') +
+      (nextText ? `\n后一段语境（仅供衔接，不要重写）：${nextText}` : '') +
+      `\n\n待改写原稿：\n${unit.text}`
+
+    const stream = streamLlmModel(
+      model as Model<LlmApi>,
+      normalizeContext({
+        systemPrompt,
+        messages: [{ role: 'user', content: [{ type: 'text', text: userPrompt }], timestamp: Date.now() }]
+      }),
+      { apiKey, timeoutMs: 30_000, maxRetries: 1 }
+    )
+    let out = ''
+    for await (const ev of stream) {
+      if (ev.type === 'text_delta') out += ev.delta
+    }
+    const finalMsg = await stream.result()
+    if (finalMsg.stopReason === 'error') {
+      return { ok: false, error: translateError(finalMsg.errorMessage || '模型调用失败').friendly }
+    }
+    if (!out.trim()) {
+      out = finalMsg.content.map((part) => (part.type === 'text' ? part.text : '')).join('')
+    }
+    const raw = out.trim()
+    if (!raw) return { ok: false, error: '改写结果为空，请重试' }
+
+    if (isCrossBorder) {
+      const start = raw.indexOf('{')
+      const end = raw.lastIndexOf('}')
+      if (start >= 0 && end > start) {
+        try {
+          const parsed = JSON.parse(raw.slice(start, end + 1)) as { text?: string; textZh?: string }
+          const text = String(parsed.text ?? '').trim()
+          const textZh = String(parsed.textZh ?? '').trim() || undefined
+          if (text) return { ok: true, text, textZh }
+        } catch {
+          // fall through to plain text
+        }
+      }
+    }
+    const cleaned = raw.replace(/^["'“”「」]+|["'“”「」]+$/g, '').trim()
+    if (!cleaned) return { ok: false, error: '改写结果为空，请重试' }
+    return { ok: true, text: cleaned }
+  }
+
 
   /** 急停（配合 renderer 停播放 + 清池）：停会话即可，池由调用方清 */
   async panic(): Promise<void> {
@@ -1438,7 +1505,7 @@ export class AgentService {
     ])
     const summary = lastAssistantText(session.state.messages)?.trim()
     // 场次 id 开播时由 ProgramPlaybackService 写入；没开播过的会话不复盘（stop 入口已按开播态过滤）
-    if (summary && this.broadcastSessionId) this.memory.saveSessionSummary(this.broadcastSessionId, summary)
+    if (summary && this.broadcastSessionId) this.storage.sessionSetSummary(this.broadcastSessionId, summary)
   }
 
   /** 主播请示（ask_director）：高亮卡片走对话时间线单通道（与文本/工具同路，切场/重启后还在）；不阻塞直播（docs/07 §8.8.6 ④） */
@@ -1757,7 +1824,6 @@ ${recentActions}` : '')
       caller: 'agent',
       pool: this.pool,
       knowledge: this.knowledge,
-      memory: this.memory,
       script: this.script,
       storage: this.storage,
       draftUnits: this.draftUnits,
@@ -1770,7 +1836,6 @@ ${recentActions}` : '')
       triggers: this.getTriggers?.() ?? null,
       stream: this.getStream?.() ?? null,
       exporter: this.getExporter?.() ?? null,
-      recorder: this.getRecorder?.() ?? null,
       getLastComment: () => this.lastComment,
       onSceneChanged: () => this.notifySceneChanged(),
       onSceneAdvanced: (sceneIndex) => this.onSceneAdvanced?.(sceneIndex),

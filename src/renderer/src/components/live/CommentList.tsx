@@ -1,14 +1,20 @@
 import { useEffect, useRef } from 'react'
-import { MessageSquareText } from 'lucide-react'
+import { MessageSquareText, Sparkles } from 'lucide-react'
 import type { LiveComment } from '../../../../shared/types'
 
 /**
- * 评论列表（LivePage 持有数据与订阅，这里只渲染）。
- * 口径与「事件流」一致：新的一条在底部，来了就自动跟到最新。
- * 注意滚动容器必须是这个 div：长在 TabsContent 上时 listRef 指的是个不溢出的盒子，
- * `scrollTop = scrollHeight` 是空操作，看着"跟了"其实没跟。
+ * 评论列表（V3 逐条悬停「AI 回这句」版）。
+ * 保持自动滚到最新；当传入 onReply 时，悬停任意一条弹幕即可一键让导演针对该条评论自然口播回应。
  */
-export function CommentList({ comments }: { comments: LiveComment[] }) {
+export function CommentList({
+  comments,
+  onReply,
+  canReply = true
+}: {
+  comments: LiveComment[]
+  onReply?: (comment: LiveComment) => void
+  canReply?: boolean
+}) {
   const listRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -25,14 +31,31 @@ export function CommentList({ comments }: { comments: LiveComment[] }) {
     )
   }
   return (
-    <div ref={listRef} className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-4 pt-2 pb-2">
+    <div ref={listRef} className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pt-2 pb-2">
       {comments.map((comment) => (
-        <div key={comment.id} className="flex items-baseline gap-2 text-[13px]">
-          <span className="shrink-0 text-xs text-muted-foreground">
-            {new Date(comment.ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-          </span>
-          <span className="shrink-0 font-medium text-primary">{comment.author}</span>
-          <span className="min-w-0">{comment.content}</span>
+        <div
+          key={comment.id}
+          className="group flex items-baseline justify-between gap-2 rounded-lg px-2 py-1 text-[13px] transition-colors hover:bg-muted/45"
+        >
+          <div className="flex min-w-0 flex-1 items-baseline gap-2">
+            <span className="shrink-0 font-mono text-[11px] text-muted-foreground/80">
+              {new Date(comment.ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+            </span>
+            <span className="shrink-0 font-medium text-primary">{comment.author}</span>
+            <span className="min-w-0 break-words text-foreground/90">{comment.content}</span>
+          </div>
+          {onReply && (
+            <button
+              type="button"
+              disabled={!canReply}
+              onClick={() => onReply(comment)}
+              title={canReply ? `指示 AI 直播导演立即回复「${comment.author}」` : '开播后可一键让 AI 回复评论'}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-primary/25 bg-primary/8 px-2 py-0.5 text-[11px] font-medium text-primary opacity-0 transition-opacity hover:bg-primary/15 disabled:cursor-not-allowed disabled:opacity-30 group-hover:opacity-100"
+            >
+              <Sparkles className="size-3" />
+              AI 回这句
+            </button>
+          )}
         </div>
       ))}
     </div>

@@ -25,13 +25,11 @@ import type { TtsService } from './TtsService'
 import type { SpeechPool } from './SpeechPool'
 import type { AgentService } from './AgentService'
 import type { KnowledgeService } from './KnowledgeService'
-import type { MemoryService } from './MemoryService'
 import type { ScriptService } from './ScriptService'
 import type { StreamService } from './stream/StreamService'
 import type { DraftUnitService } from './DraftUnitService'
 import type { ProgramPlaybackService } from './ProgramPlaybackService'
 import type { ExportService } from './ExportService'
-import type { RecordingService } from './RecordingService'
 import type { AudioStyleService } from './AudioStyleService'
 import type { VoiceService } from './VoiceService'
 import type { ConnectorService } from './ConnectorService'
@@ -63,13 +61,11 @@ export interface McpDeps {
   pool: SpeechPool
   agent: AgentService
   knowledge: KnowledgeService
-  memory: MemoryService
   script: ScriptService
   stream: StreamService
   draftUnits: DraftUnitService
   programPlayback: ProgramPlaybackService
   exporter: ExportService
-  recorder: RecordingService
   voices: VoiceService | null
   getAudioStyle?: () => AudioStyleService | null
   eventHub: EventHub
@@ -164,7 +160,6 @@ export class McpService {
       caller: 'external',
       pool: d.pool,
       knowledge: d.knowledge,
-      memory: d.memory,
       script: d.script,
       storage: d.storage,
       draftUnits: d.draftUnits,
@@ -177,7 +172,6 @@ export class McpService {
       triggers: d.getTriggers?.() ?? null,
       stream: d.stream,
       exporter: d.exporter,
-      recorder: d.recorder,
       launchProgram: (programId, allowPartial) => d.hooks.launchProgram(programId, allowPartial),
       setPaused: (paused) => d.hooks.setPaused(paused),
       skipCurrent: () => d.hooks.skipCurrent(),

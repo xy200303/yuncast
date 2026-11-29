@@ -21,7 +21,6 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
-import { RecordIndicator, RecordMenuSub } from './live/RecordControl'
 import { useAppStore } from '../stores/useAppStore'
 import { useProjectStore } from '../stores/useProjectStore'
 import type { AppEditAction, AppViewAction } from '../../../shared/types'
@@ -183,16 +182,13 @@ export function MenuBar({
             </DropdownMenuSubContent>
           </DropdownMenuSub>
           <DropdownMenuSeparator />
-          <RecordMenuSub />
-          <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={onAbout}>关于小云播客坊</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {/* 右侧状态胶囊：录屏指示器 + 播出态直达直播台 */}
+      {/* 右侧状态胶囊：播出态直达直播台 */}
       {currentProject && (
         <div className="ml-auto flex items-center gap-1.5" style={noDrag}>
-          <RecordIndicator />
           <button
             type="button"
             onClick={() => setPage('onair')}

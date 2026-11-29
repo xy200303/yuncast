@@ -8,32 +8,26 @@ import {
   getTtsProvider,
   isTtsModelUsable,
   ttsModelBlocker,
-  ttsModelCapabilities,
   ttsModelParams,
   ttsModelSpec
 } from './providers/registry'
-import { synthesizeVolcanoPodcast } from './providers/tts/podcastVolcano'
-import { polishTtsAudio, stitchChunksWithPauses } from './audio/voicePolish'
+import { polishTtsAudio } from './audio/voicePolish'
+import { checkAudioQuality, detectSilenceBreakpoints } from './audio/breakpoints'
 import { toSpeechText } from './speechText'
 import { friendlyError } from './errorTranslate'
-import { validatePodcastRequest } from '../../shared/podcast'
 import {
   compileSpeechMarkup,
   hasSpeechMarkup,
-  splitSpeechByPauses,
   stripSpeechTags,
   type SpeechCompileTarget
 } from '../../shared/speechTags'
 import {
   TTS_PROVIDER_SHORT,
-  TTS_MODEL_KIND_LABEL,
   type RemoteTtsVoice,
   type RemoteTtsVoicesResult,
   type TtsConnection,
   type TtsModelSpec,
   type TtsProvider,
-  type TtsSynthesisRequest,
-  type TtsSynthesisResult,
   type VoiceRecord
 } from '../../shared/types'
 import {
@@ -130,6 +124,10 @@ export interface SynthPerformance {
   emotionScale?: number
   /** 本次合成的高级参数覆盖（稳定度/相似度/风格强度/温度/情绪等，按模型声明透传） */
   ttsParams?: Record<string, string | number>
+  /** 台本真实前一段纯文本（供 ElevenLabs previous_text 等原生上下文模型保持跨段韵律连贯） */
+  prevText?: string
+  /** 台本真实后一段纯文本（供 ElevenLabs next_text 等原生上下文模型提前平滑句尾语调） */
+  nextText?: string
 }
 
 export interface TtsTestResult {
@@ -202,15 +200,16 @@ export class TtsService {
    * 同一句话换个话术条目再合成（催单、问候、报名这类高频重复）就能直接复用，不再打接口。
    * 反过来说：只要有一个参数变了（语速、情感、instruction…）就是另一个键，不会串味。
    */
-  private cacheKey(text: string, route: TtsRoute): string {
+  private cacheKey(text: string, route: TtsRoute, acousticProfile: string): string {
     const payload = JSON.stringify({
-      v: 3,
+      v: 4,
       p: route.provider,
       c: route.connection.id,
       m: route.modelId,
       vId: route.voice,
       r: route.connection.params.region ?? 'cn-beijing',
       a: route.params,
+      ap: acousticProfile,
       t: text
     })
     return `tts-${createHash('sha1').update(payload).digest('hex').slice(0, 20)}`
@@ -439,152 +438,14 @@ export class TtsService {
     perf?: SynthPerformance,
     programId?: string
   ): Promise<string> {
-    return this.synthesizeWithRoute(itemId, text, this.withPerformance(this.route(voiceId), perf, programId), signal, programId)
-  }
-
-  /**
-   * 统一合成入口（docs/10 §6.5）：显式指定接入 + 模型（合成快照冻结的就是这两个 id，
-   * 不从音色反推路由），按模型 capability 分发到适配器：
-   * - text：普通单人合成（既有 HTTP/SSE 通道）；voiceId 是这个接入 + 模型下的音色标识；
-   * - podcast：双人轮次稿 → 火山 PodcastAPI（WebSocket v3）。请求前先本地校验（§15.9：
-   *   发音人恰好 2 个、每轮/总文本不超上限），超限直接中文报错，不等服务端；
-   *   内容审核/配额等失败显式抛出，绝不静默降级到普通 TTS。
-   * 产物走内容寻址缓存（同一份轮次稿 + 同样配置不重复打接口），返回缓存绝对路径。
-   */
-  async synthesizeRequest(
-    itemId: string,
-    request: TtsSynthesisRequest,
-    target: { connectionId: string; modelId: string },
-    signal?: AbortSignal,
-    programId?: string
-  ): Promise<TtsSynthesisResult> {
-    const connection = this.storage.ttsConnectionGet(target.connectionId)
-    if (!connection) throw new Error('合成接入不存在（可能已被删除）：到节目设置里重选合成模型')
-    const def = getTtsProvider(connection.providerId)
-    const spec = ttsModelSpec(connection.providerId, target.modelId)
-    if (!def || !spec) {
-      throw new Error(`模型 ${target.modelId} 不在${def?.label ?? connection.providerId}目录里：到节目设置里重选合成模型`)
-    }
-    const blocker = ttsModelBlocker(connection, def, target.modelId)
-    if (blocker) throw new Error(`合成模型现在用不了：${blocker}（接入「${connection.name}」）`)
-    const caps = ttsModelCapabilities(spec)
-
-    if (request.type === 'podcast') {
-      if (caps.kind !== 'podcast') {
-        throw new Error(`模型「${spec.label}」不是双人播客模型，不接受轮次稿：到节目设置里换 Podcast 模型或普通模型`)
-      }
-      if (connection.providerId !== 'volcano') {
-        throw new Error(`「${spec.label}」的合成通道还没接入（目前只有火山 PodcastAPI 适配器）`)
-      }
-      // 播客模型不解析任何演法标记：编译成纯文本再合成（cot 留正文、fx 留拟声词）
-      const cleanRequest = {
-        ...request,
-        turns: request.turns.map((turn) => ({ ...turn, text: compileSpeechMarkup(turn.text, 'plain') }))
-      }
-      const invalid = validatePodcastRequest(cleanRequest, caps)
-      if (invalid) throw new Error(invalid)
-      return this.synthesizePodcast(itemId, cleanRequest, connection, spec, signal, programId)
-    }
-
-    if (caps.input === 'dialogueTurns') {
-      throw new Error(
-        `「${spec.label}」是${TTS_MODEL_KIND_LABEL[caps.kind]}模型，只接受双人轮次稿：到预制节目里用「生成节目音频」整期合成`
-      )
-    }
-    const voice = request.voiceId.trim()
-    if (!voice) throw new Error('合成请求缺音色：voiceId 不能为空')
-    const route: TtsRoute = {
-      provider: connection.providerId,
-      connection,
-      modelId: spec.id,
-      model: spec,
-      voice,
-      isClone: this.storage.listVoices().some((item) => item.voiceType === voice),
-      params: ttsModelParams(connection, spec, spec.id)
-    }
-    const audioPath = await this.synthesizeWithRoute(
+    return this.synthesizeWithRoute(
       itemId,
-      request.text,
-      this.withPerformance(route, { instruction: request.instruction, rate: request.rate, pitch: request.pitch }, programId),
+      text,
+      this.withPerformance(this.route(voiceId), perf, programId),
       signal,
-      programId
+      programId,
+      perf ? { prevText: perf.prevText, nextText: perf.nextText } : undefined
     )
-    return { audioPath }
-  }
-
-  /**
-   * podcast 分支：轮次稿 → 火山 PodcastAPI。语速换算成火山口径（request.speechRate 是 1.0
-   * 基准倍率 → speech_rate 百分点；没传用接入默认），复刻 2.0 音色补 speaker_additions
-   * （官方要求 ICL 音色显式带 model 参数；具体取值按文档示例，需联调校准）。
-   */
-  private async synthesizePodcast(
-    itemId: string,
-    request: Extract<TtsSynthesisRequest, { type: 'podcast' }>,
-    connection: TtsConnection,
-    spec: TtsModelSpec,
-    signal?: AbortSignal,
-    programId?: string
-  ): Promise<TtsSynthesisResult> {
-    const apiKey = String(connection.params.apiKey ?? '')
-    if (!apiKey) throw new Error('火山引擎接入缺 API Key：到设置 → 语音合成填新版控制台的 API Key')
-    const params = ttsModelParams(connection, spec, spec.id)
-    const format = String(params.format ?? 'mp3')
-    const extension = format === 'pcm' ? 'pcm' : format === 'ogg_opus' ? 'ogg' : 'mp3'
-    const speechRate =
-      request.speechRate !== undefined && Number.isFinite(request.speechRate)
-        ? Math.max(-50, Math.min(100, Math.round((request.speechRate - 1) * 100)))
-        : asNumber(params.speech_rate, 0)
-    const speakerAdditions: Record<string, string> = {}
-    for (const speaker of request.speakers) {
-      const clone = this.storage
-        .listVoices()
-        .find((voice) => voice.voiceType === speaker && voice.status === 'ready')
-      if (clone?.model === 'seed-icl-2.0') {
-        speakerAdditions[speaker] = JSON.stringify({ model: 'seed-tts-2.0-standard' })
-      }
-    }
-
-    // 内容寻址缓存：轮次稿 + 接入 + 模型 + 音乐/语速/格式一起进键（别名格式沿用 tts-<sha1-20>）
-    const cacheKey = `tts-${createHash('sha1')
-      .update(JSON.stringify({ p: 'podcast', c: connection.id, m: spec.id, f: format, r: speechRate, q: request }))
-      .digest('hex')
-      .slice(0, 20)}`
-    const cachedPath = this.cachedPathFor(cacheKey)
-    if (cachedPath) {
-      this.cacheHits += 1
-      console.log(`[TTS] 播客缓存命中（省一次整期合成）：${request.turns.length} 轮`)
-      return { audioPath: cachedPath }
-    }
-    this.cacheMisses += 1
-
-    const result = await synthesizeVolcanoPodcast({
-      apiKey,
-      request,
-      payload: {
-        format,
-        sampleRate: asNumber(params.sample_rate, 24000),
-        speechRate,
-        speakerAdditions
-      },
-      signal,
-      onLog: (message) => console.log(`[TTS] 播客合成：${message}`)
-    })
-    const tempPath = this.files.tmpPath(`${itemId}.${extension}`)
-    await mkdir(dirname(tempPath), { recursive: true }).catch(() => undefined)
-    await writeFile(tempPath, result.audio)
-    const put = await this.files.put(tempPath, 'audio', extension)
-    this.files.remember(cacheKey, put.path)
-    console.log(
-      `[TTS] 播客整期合成完成：${request.turns.length} 轮，${(result.audio.length / 1024).toFixed(0)}KB` +
-        `${result.fromAudioUrl ? '（服务端整期成品）' : '（逐轮拼接）'}`
-    )
-    // 用量采集：podcast 按总轮次字符记（火山播客模型按字符计费）
-    this.recordSynthesis(
-      { connection, modelId: spec.id, voice: request.speakers.join('+') },
-      request.turns.reduce((sum, turn) => sum + turn.text.length, 0),
-      programId
-    )
-    return { audioPath: put.path, durationMs: result.durationMs }
   }
 
   /**
@@ -636,13 +497,13 @@ export class TtsService {
         params = { ...params, pitch: Math.max(-12, Math.min(12, Math.round(12 * Math.log2(pitch)))) }
       }
     }
-    // 情感（火山 emotion + emotion_scale / MiniMax emotion）：按条指定情绪，模型参数表声明了才发
+    // 情感（火山 emotion + emotion_scale / MiniMax emotion）：默认克制在 2.5，避免 4 偏过演
     if ((route.provider === 'volcano' || route.provider === 'minimax') && declares('emotion') && perf?.emotion?.trim()) {
       if (route.provider === 'volcano') {
         const scale =
           perf.emotionScale !== undefined && Number.isFinite(perf.emotionScale)
             ? Math.min(5, Math.max(1, perf.emotionScale))
-            : asNumber(params.emotion_scale, 4)
+            : asNumber(params.emotion_scale, 2.5)
         params = { ...params, emotion: perf.emotion.trim(), emotion_scale: scale }
       } else {
         params = { ...params, emotion: perf.emotion.trim() }
@@ -676,20 +537,31 @@ export class TtsService {
   }
 
   /**
-   * 稿内演法标记按路由编译成目标模型方言（shared/speechTags，单向）：
-   * cot/fx/pause 是稿子里的唯一标准写法；火山复刻 expressive 编成 cot 方言、百炼 Qwen-Audio 系
-   * 编成方括号标签方言、其余模型全剥留正文。不认识的标记绝不原样发给模型（会照字面念出来）。
+   * 稿内演法标记按路由编译成 5 大厂商原生方言（shared/speechTags，整段 1 次合成不拆句）：
+   * - 火山复刻 2.0 expressive → volcano-cot
+   * - 百炼 Qwen-Audio 系 → bailian-brackets
+   * - MiniMax → minimax（原生 <#x#> 停顿 + (laughs)/(sighs)/(breath)）
+   * - Fish Audio → fish（原生 [laugh]/[sigh]/[breath]/[pause]）
+   * - ElevenLabs → v3 走 elevenlabs-v3，v2/v2.5 走 elevenlabs-ssml
+   * - 其余模型 → plain（安全剥除保留自然口语标点）
    */
   private markupFor(route: TtsRoute, text: string): string {
-    const target: SpeechCompileTarget =
+    let target: SpeechCompileTarget = 'plain'
+    if (
       route.provider === 'volcano' &&
       route.modelId === 'seed-icl-2.0' &&
       String(route.params.model ?? '') === 'seed-tts-2.0-expressive'
-        ? 'volcano-cot'
-        : route.model.inlineTags === true
-          ? 'bailian-brackets'
-          : 'plain'
-    // 稿子带了标记但路由不支持 → 标记会被剥掉，首次发生时提醒去开对应的表达能力（不然用户以为功能坏了）
+    ) {
+      target = 'volcano-cot'
+    } else if (route.model.inlineTags === true) {
+      target = 'bailian-brackets'
+    } else if (route.provider === 'minimax') {
+      target = 'minimax'
+    } else if (route.provider === 'fish') {
+      target = 'fish'
+    } else if (route.provider === 'elevenlabs') {
+      target = /v3/i.test(route.modelId) ? 'elevenlabs-v3' : 'elevenlabs-ssml'
+    }
     if (target === 'plain' && hasSpeechMarkup(text) && !this.markupStrippedWarned.has(this.routeKeyOf(route))) {
       this.markupStrippedWarned.add(this.routeKeyOf(route))
       const hint =
@@ -714,6 +586,13 @@ export class TtsService {
   private readonly sectionIds = new Map<string, string>()
   /** 同节目上一段末尾纯文本（给火山 seed-tts-2.0 context_texts 承接语境韵律） */
   private readonly lastSpokenTail = new Map<string, string>()
+  /** 质检重试后仍疑似异常的音频告警（按落盘 audioPath 索引，供 Studio 挂温和提醒徽章） */
+  private readonly qualityWarnings = new Map<string, string>()
+
+  qualityWarningOf(audioPath?: string | null): string | undefined {
+    if (!audioPath) return undefined
+    return this.qualityWarnings.get(audioPath)
+  }
 
   private sectionIdFor(programId: string): string {
     let id = this.sectionIds.get(programId)
@@ -736,7 +615,8 @@ export class TtsService {
     outPath: string,
     route: TtsRoute,
     signal?: AbortSignal,
-    programId?: string
+    programId?: string,
+    context?: { prevText?: string; nextText?: string }
   ): Promise<void> {
     if (route.provider === 'bailian') {
       await this.synthesizeBailian(sendText, outPath, route, signal)
@@ -745,7 +625,7 @@ export class TtsService {
     } else if (route.provider === 'fish') {
       await this.synthesizeFish(sendText, outPath, route, signal)
     } else if (route.provider === 'elevenlabs') {
-      await this.synthesizeElevenLabs(sendText, outPath, route, signal)
+      await this.synthesizeElevenLabs(sendText, outPath, route, signal, context)
     } else {
       await this.synthesizeVolcano(sendText, outPath, route, signal, programId)
     }
@@ -757,7 +637,8 @@ export class TtsService {
     text: string,
     route: TtsRoute,
     signal?: AbortSignal,
-    programId?: string
+    programId?: string,
+    context?: { prevText?: string; nextText?: string }
   ): Promise<string> {
     const rawFormat =
       route.provider === 'elevenlabs'
@@ -779,15 +660,15 @@ export class TtsService {
             ? 22050
             : 24000
         : asNumber(route.params.sample_rate, route.provider === 'minimax' ? 32000 : 24000)
-    // 先做口语清洗 + 项目发音词典替换 + 中文口语归一（剥离 Markdown/emoji、不破坏演法标记）
+    const acousticProfile = this.storage.getConfig().tts.acousticProfile ?? 'live_mic'
+    // 口语清洗 + 项目发音词典替换 + 中文口语归一（不破坏演法标记）
     const lexicon = programId ? this.storage.sessionConfigLatest(programId)?.pronunciationDict : undefined
     const cleaned = toSpeechText(text, lexicon)
     const sendText = this.markupFor(route, cleaned)
     if (!sendText.trim()) {
       throw new Error('剥离演法标记后没有可合成的文字：标签要和实际句子一起写，别只发标签')
     }
-    // 缓存键按原始带停顿文本计算，确保不同停顿编排不串缓存
-    const cacheKey = this.cacheKey(cleaned, route)
+    const cacheKey = this.cacheKey(cleaned, route, acousticProfile)
     const cachedPath = this.cachedPathFor(cacheKey)
     if (cachedPath) {
       this.cacheHits += 1
@@ -796,56 +677,53 @@ export class TtsService {
     }
     this.cacheMisses += 1
 
-    // 仅明显停顿（>=700ms）且每片 >=14 字时才物理分片拼接，避免短句拆分导致 TTS 失去语境忽快忽慢
-    const chunks = format !== 'pcm' ? splitSpeechByPauses(cleaned, 5, 700, 14) : []
-    const hasRealPauses = chunks.length > 1 && chunks.some((c, i) => i < chunks.length - 1 && c.pauseAfterMs >= 700)
+    // V3 成本与韵律铁律：整段 1 次合成（绝不再按 <pause> 暴力拆成多次 API 调用），
+    // 支持原生停顿的走厂商方言，可打断由本地免费 FFmpeg 气口断点完成。
     const tempPath = this.files.tmpPath(`${itemId}.${extension}`)
     const polishedPath = this.files.tmpPath(`${itemId}-polished.${extension}`)
     let finalTemp = tempPath
 
-    if (hasRealPauses) {
-      // 按 <pause>ms</pause> 分片合成 + 插入真实带微抖动的停顿 + 广播级人声润色拼接
-      const partFiles: { path: string; pauseAfterMs: number }[] = []
-      let totalChars = 0
-      try {
-        for (let i = 0; i < chunks.length; i++) {
-          const partText = this.markupFor(route, chunks[i].text)
-          if (!partText.trim()) continue
-          const partPath = this.files.tmpPath(`${itemId}-p${i}.${extension}`)
-          await this.synthesizeRaw(partText, partPath, route, signal, programId)
-          totalChars += partText.length
-          partFiles.push({ path: partPath, pauseAfterMs: chunks[i].pauseAfterMs })
-        }
-        if (partFiles.length === 0) {
-          throw new Error('分片后没有可合成的文字')
-        }
-        const stitched = await stitchChunksWithPauses(partFiles, polishedPath, format, sampleRate, signal)
-        if (stitched) {
-          finalTemp = polishedPath
-        } else {
-          // 拼接失败兜底回整段单次合成
-          await this.synthesizeRaw(sendText, tempPath, route, signal, programId)
-          finalTemp = tempPath
-        }
-        this.recordSynthesis(route, totalChars || sendText.length, programId)
-      } finally {
-        for (const f of partFiles) {
-          await rm(f.path, { force: true }).catch(() => undefined)
+    await this.synthesizeRaw(sendText, tempPath, route, signal, programId, context)
+    this.recordSynthesis(route, sendText.length, programId)
+
+    // 零成本本地声学质检：拦截偶发鬼畜拖腔或吞字爆快，仅异常时静默自愈重合成 1 次
+    let lingeringQualityWarn: string | undefined
+    if (format !== 'pcm' && !signal?.aborted) {
+      const plainForQc = stripSpeechTags(cleaned)
+      const qc = await checkAudioQuality(tempPath, plainForQc)
+      if (!qc.ok) {
+        console.warn(`[TTS] 本地质检发现异常（${qc.reason ?? '未知'}），自动重试 1 次：${plainForQc.slice(0, 24)}…`)
+        try {
+          await this.synthesizeRaw(sendText, tempPath, route, signal, programId, context)
+          this.recordSynthesis(route, sendText.length, programId)
+          const qcAfter = await checkAudioQuality(tempPath, plainForQc)
+          if (!qcAfter.ok) lingeringQualityWarn = qcAfter.reason ?? '语速或停顿疑似异常，建议试听确认'
+        } catch {
+          lingeringQualityWarn = qc.reason ?? '语速或停顿疑似异常，建议试听确认'
         }
       }
-    } else {
-      await this.synthesizeRaw(sendText, tempPath, route, signal, programId)
-      this.recordSynthesis(route, sendText.length, programId)
-      // 轻度 FFmpeg 人声润色（去闷/修剪首尾多余死静音/响度归一），失败静默用原文件
-      const polished = await polishTtsAudio(tempPath, polishedPath, format, sampleRate, signal)
-      if (polished) {
-        finalTemp = polishedPath
-        await rm(tempPath, { force: true }).catch(() => undefined)
-      }
+    }
+
+    // 广播级静态线性后处理（按 acousticProfile：live_mic / podcast / raw），彻底无短句抽吸伪影
+    const polished = await polishTtsAudio(tempPath, polishedPath, format, sampleRate, signal, acousticProfile)
+    if (polished) {
+      finalTemp = polishedPath
+      await rm(tempPath, { force: true }).catch(() => undefined)
     }
 
     const put = await this.files.put(finalTemp, 'audio', extension)
     this.files.remember(cacheKey, put.path)
+    if (lingeringQualityWarn) {
+      if (this.qualityWarnings.size >= 500) {
+        const first = this.qualityWarnings.keys().next().value
+        if (first) this.qualityWarnings.delete(first)
+      }
+      this.qualityWarnings.set(put.path, lingeringQualityWarn)
+    } else {
+      this.qualityWarnings.delete(put.path)
+    }
+    // 后台异步预热本地免费气口断点缓存（零额外成本，供直播间秒级优雅插播）
+    void detectSilenceBreakpoints(put.path).catch(() => undefined)
     return put.path
   }
 
@@ -884,13 +762,6 @@ export class TtsService {
         return {
           ok: false,
           error: `接「${connection.name}」的模型 ${model} 现在用不了：${blocker}：到设置 → 语音合成处理`
-        }
-      }
-      const caps = ttsModelCapabilities(spec)
-      if (caps.kind !== 'standard') {
-        return {
-          ok: false,
-          error: `「${spec.label}」是${TTS_MODEL_KIND_LABEL[caps.kind]}模型，不能用单句文本测试：到预制节目里用「生成节目音频」整期合成`
         }
       }
       let voice = voiceOverride?.trim() || this.testVoice(connection, spec)
@@ -974,17 +845,12 @@ export class TtsService {
     const format = String(p.format ?? 'mp3')
     const emotion = String(p.emotion ?? '').trim()
     const pitch = asNumber(p.pitch, 0)
-    // additions：音调后处理 + 语音指令（context_texts 仅 seed-tts-2.0 精品音色支持且不计费）
+    // additions：音调后处理 + 纯净自然语言语音指令（context_texts 仅 seed-tts-2.0 支持，不塞自造标记污染解析）
     const instruction = route.model.instruction ? clampInstruction(p.instruction) : ''
     const additions: Record<string, unknown> = {}
     if (pitch !== 0) additions.post_process = { pitch }
-    if (route.model.instruction) {
-      const prevTail = programId ? this.lastSpokenTail.get(programId) : ''
-      const contextLine =
-        instruction && prevTail
-          ? `${instruction}。[#上文] ${prevTail}`
-          : instruction || (prevTail ? `[#上文] ${prevTail}` : '')
-      if (contextLine) additions.context_texts = [contextLine]
+    if (route.model.instruction && instruction) {
+      additions.context_texts = [instruction]
     }
     // 复刻 expressive：开 cot 标签解析（<cot text=情绪>句子</cot> 局部演法），官方要求显式开
     if (String(p.model ?? '') === 'seed-tts-2.0-expressive') additions.use_tag_parser = true
@@ -995,7 +861,6 @@ export class TtsService {
     const reqParams: Record<string, unknown> = {
       text,
       speaker: route.voice,
-      // seed-icl-2.0 的复刻版本（standard / expressive），仅该模型的 ParamSpec 有这个键
       ...(typeof p.model === 'string' && p.model.trim() ? { model: p.model } : {}),
       audio_params: {
         format,
@@ -1003,7 +868,7 @@ export class TtsService {
         speech_rate: asNumber(p.speech_rate, 0),
         loudness_rate: asNumber(p.loudness_rate, 0),
         ...(asNumber(p.silence_duration, 0) > 0 ? { silence_duration: asNumber(p.silence_duration, 0) } : {}),
-        ...(emotion ? { emotion, emotion_scale: asNumber(p.emotion_scale, 4) } : {})
+        ...(emotion ? { emotion, emotion_scale: asNumber(p.emotion_scale, 2.5) } : {})
       },
       ...(Object.keys(additions).length > 0 ? { additions: JSON.stringify(additions) } : {})
     }
@@ -1371,13 +1236,27 @@ export class TtsService {
     text: string,
     outPath: string,
     route: TtsRoute,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    context?: { prevText?: string; nextText?: string }
   ): Promise<void> {
     const apiKey = String(route.connection.params.apiKey ?? '').trim()
     if (!apiKey) throw new Error('ElevenLabs 接入缺 API Key：到设置 → 语音合成填 API Key')
     const base = this.elevenLabsBaseUrl(route.connection.params)
     const outputFormat = String(route.params.output_format ?? 'mp3_44100_128')
     const url = `${base}/v1/text-to-speech/${encodeURIComponent(route.voice)}?output_format=${encodeURIComponent(outputFormat)}`
+    const body: Record<string, unknown> = {
+      text,
+      model_id: route.modelId,
+      voice_settings: {
+        stability: asNumber(route.params.stability, 0.5),
+        similarity_boost: asNumber(route.params.similarity_boost, 0.75),
+        style: asNumber(route.params.style, 0),
+        speed: asNumber(route.params.rate, 1)
+      }
+    }
+    // ElevenLabs 原生免费上下文：透传前后句保持跨段韵律无缝衔接（不计字符费）
+    if (context?.prevText?.trim()) body.previous_text = context.prevText.trim()
+    if (context?.nextText?.trim()) body.next_text = context.nextText.trim()
     const res = await fetch(url, {
       method: 'POST',
       headers: {
@@ -1385,16 +1264,7 @@ export class TtsService {
         Accept: 'audio/mpeg',
         'xi-api-key': apiKey
       },
-      body: JSON.stringify({
-        text,
-        model_id: route.modelId,
-        voice_settings: {
-          stability: asNumber(route.params.stability, 0.5),
-          similarity_boost: asNumber(route.params.similarity_boost, 0.75),
-          style: asNumber(route.params.style, 0),
-          speed: asNumber(route.params.rate, 1)
-        }
-      }),
+      body: JSON.stringify(body),
       signal: this.combinedSignal(signal)
     })
     if (!res.ok) {

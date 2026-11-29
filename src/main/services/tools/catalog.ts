@@ -5,7 +5,6 @@ import { speechTools } from './speech'
 import { draftTools } from './draft'
 import { sceneTools } from './scene'
 import { knowledgeTools } from './knowledge'
-import { viewerTools } from './viewer'
 import { connectorTools } from './connector'
 import { webTools } from './web'
 import { sessionTools } from './session'
@@ -15,7 +14,6 @@ import { programTools } from './program'
 import { voiceTools } from './voice'
 import { triggerTools } from './trigger'
 import { statsTools } from './stats'
-import { recordTools } from './record'
 import { shellTools } from './shell'
 import { fsTools } from './fs'
 import { CORE_AGENT_TOOL_NAMES, createRagMetaTools } from './rag'
@@ -32,12 +30,10 @@ export const ALL_TOOLS: ToolDef[] = [
   ...voiceTools,
   ...triggerTools,
   ...knowledgeTools,
-  ...viewerTools,
   ...connectorTools,
   ...webTools,
   ...sessionTools,
   ...statsTools,
-  ...recordTools,
   ...agentTools,
   ...eventsTools,
   ...fsTools,

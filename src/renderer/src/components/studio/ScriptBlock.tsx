@@ -11,7 +11,8 @@ import {
   Sparkles,
   Trash2,
   TriangleAlert,
-  WandSparkles
+  WandSparkles,
+  X
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -100,6 +101,7 @@ export interface ScriptBlockProps {
   onTune: () => void
   onSynthesize: () => Promise<void>
   onPolish: (mode: 'oral' | 'casual' | 'concise' | 'pause') => Promise<void>
+  onRewrite?: (instruction: string) => Promise<{ ok: true; text: string; textZh?: string } | { ok: false; error: string }>
   onDelete: () => void
   onAddPronunciation: (word: string, reading: string) => Promise<void>
 }
@@ -129,6 +131,7 @@ export function ScriptBlock({
   onTune,
   onSynthesize,
   onPolish,
+  onRewrite,
   onDelete,
   onAddPronunciation
 }: ScriptBlockProps) {
@@ -140,17 +143,19 @@ export function ScriptBlock({
   const [dictOpen, setDictOpen] = useState(false)
   const [dictWord, setDictWord] = useState('')
   const [dictReading, setDictReading] = useState('')
+  const [rewriteOpen, setRewriteOpen] = useState(false)
+  const [rewritePrompt, setRewritePrompt] = useState('')
+  const [rewriting, setRewriting] = useState(false)
+  const [rewriteCandidate, setRewriteCandidate] = useState<{ text: string; textZh?: string } | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
 
   const speaker = (unit.speaker ?? '').trim()
   const accent = speakerAccentColor(speaker || '主讲')
   const showSpeakerTag = multiSpeaker || Boolean(speaker)
-  const audioReady =
-    (unit.status === 'ready' && Boolean(unit.audioPath)) ||
-    (unit.rendered?.status === 'ready' && Boolean(unit.rendered?.audioPath))
-  const audioSynthesizing = unit.status === 'synthesizing' || unit.rendered?.status === 'synthesizing'
-  const audioFailed = unit.status === 'failed' || unit.rendered?.status === 'failed'
-  const failReason = unit.error || unit.rendered?.error
+  const audioReady = unit.status === 'ready' && Boolean(unit.audioPath)
+  const audioSynthesizing = unit.status === 'synthesizing'
+  const audioFailed = unit.status === 'failed'
+  const failReason = unit.error
 
   const segments = useMemo(() => parseSpeechMarkup(unit.text), [unit.text])
   const plainCharCount = useMemo(() => stripSpeechTags(unit.text).trim().length, [unit.text])
@@ -245,6 +250,38 @@ export function ScriptBlock({
     setDictReading('')
     setDictOpen(false)
     toast.success(`已记住读音：${w} → ${r}`)
+  }
+
+  const runRewrite = async (instructionInput?: string) => {
+    if (!onRewrite || rewriting) return
+    const inst = (instructionInput ?? rewritePrompt).trim()
+    if (!inst) return
+    if (instructionInput) setRewritePrompt(instructionInput)
+    setRewriting(true)
+    try {
+      const res = await onRewrite(inst)
+      if (!res.ok) {
+        toast.error('AI 改写失败', { description: res.error })
+        return
+      }
+      setRewriteCandidate({ text: res.text, textZh: res.textZh })
+    } finally {
+      setRewriting(false)
+    }
+  }
+
+  const acceptRewrite = async () => {
+    if (!rewriteCandidate) return
+    setSaving(true)
+    try {
+      await onSaveText(rewriteCandidate.text, rewriteCandidate.textZh)
+      setRewriteCandidate(null)
+      setRewriteOpen(false)
+      setRewritePrompt('')
+      toast.success('已应用改写内容')
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -525,6 +562,118 @@ export function ScriptBlock({
             </button>
           </div>
         )}
+        {audioReady && unit.error && (
+          <div
+            className="mt-1.5 flex items-center gap-2 text-[11.5px] text-amber-700 dark:text-amber-300"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <TriangleAlert className="size-3.5 shrink-0" />
+            <span className="truncate">质检提示：{unit.error}</span>
+            <button type="button" onClick={() => void runSynth()} className="shrink-0 underline">
+              重新配音
+            </button>
+          </div>
+        )}
+
+        {/* 内联 AI 指令改写条 + 红绿 Diff 预览 */}
+        {(rewriteOpen || rewriteCandidate) && !editing && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="mt-2.5 space-y-2.5 rounded-xl border border-primary/25 bg-background/95 p-3 shadow-xs"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-primary">
+                <Sparkles className="size-3" />
+                AI 改写本段
+              </span>
+              {(['更像带货口语', '6~12字短气口', '压短三分之一', '加一句反问互动'] as const).map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  disabled={rewriting}
+                  onClick={() => void runRewrite(chip)}
+                  className="rounded-full border bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary disabled:opacity-50"
+                >
+                  {chip}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="ml-auto rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                title="关闭"
+                onClick={() => {
+                  setRewriteOpen(false)
+                  setRewriteCandidate(null)
+                }}
+              >
+                <X className="size-3.5" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <Input
+                autoFocus
+                value={rewritePrompt}
+                onChange={(e) => setRewritePrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && rewritePrompt.trim()) void runRewrite()
+                  else if (e.key === 'Escape') {
+                    setRewriteOpen(false)
+                    setRewriteCandidate(null)
+                  }
+                }}
+                disabled={rewriting}
+                placeholder="输入改写要求（如：把价格放前面说，口吻更像朋友聊天）…"
+                className="h-7 flex-1 text-xs"
+              />
+              <Button
+                size="sm"
+                className="h-7 gap-1 px-2.5 text-xs"
+                disabled={rewriting || !rewritePrompt.trim()}
+                onClick={() => void runRewrite()}
+              >
+                {rewriting ? <Loader2 className="size-3 animate-spin" /> : <Sparkles className="size-3" />}
+                {rewriteCandidate ? '重写' : '预览'}
+              </Button>
+            </div>
+
+            {rewriteCandidate && (
+              <div className="space-y-2 rounded-lg border bg-muted/20 p-2.5">
+                <div className="rounded bg-destructive/8 px-2.5 py-1.5 text-xs leading-relaxed text-destructive/85 line-through">
+                  {unit.text}
+                </div>
+                <div className="rounded bg-emerald-500/10 px-2.5 py-1.5 text-[13.5px] leading-relaxed text-emerald-950 dark:text-emerald-200">
+                  {rewriteCandidate.text}
+                </div>
+                {rewriteCandidate.textZh && rewriteCandidate.textZh.trim() !== rewriteCandidate.text.trim() && (
+                  <p className="border-l-2 border-emerald-500/40 pl-2 text-xs text-muted-foreground">
+                    {rewriteCandidate.textZh}
+                  </p>
+                )}
+                <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    disabled={saving}
+                    onClick={() => setRewriteCandidate(null)}
+                  >
+                    放弃
+                  </Button>
+                  <Button
+                    size="sm"
+                    className="h-7 gap-1 px-2.5 text-xs"
+                    disabled={saving}
+                    onClick={() => void acceptRewrite()}
+                  >
+                    <Check className="size-3" />
+                    接受并保存
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* 悬浮微工具栏（平时完全隐藏，移入才轻轻浮现） */}
@@ -532,10 +681,26 @@ export function ScriptBlock({
         <div
           className={cn(
             'absolute top-1.5 right-2 flex items-center gap-0.5 rounded-lg border bg-background/95 px-1 py-0.5 shadow-xs backdrop-blur transition-opacity',
-            dictOpen || polishing ? 'opacity-100' : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100'
+            dictOpen || polishing || rewriteOpen || rewriteCandidate
+              ? 'opacity-100'
+              : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100'
           )}
           onClick={(e) => e.stopPropagation()}
         >
+          {/* 内联指令改写（带红绿 Diff 预览） */}
+          {onRewrite && (
+            <Button
+              variant={rewriteOpen ? 'secondary' : 'ghost'}
+              size="icon-sm"
+              disabled={rewriting}
+              className="size-6 text-muted-foreground hover:text-primary"
+              title="AI 指令改写（红绿 Diff 预览）"
+              onClick={() => setRewriteOpen((v) => !v)}
+            >
+              {rewriting ? <Loader2 className="size-3 animate-spin" /> : <Sparkles className="size-3" />}
+            </Button>
+          )}
+
           {/* 一键润色 */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>

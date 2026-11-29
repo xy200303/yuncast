@@ -4,9 +4,7 @@ import type { EventBus } from './EventBus'
 import type { StorageService } from './StorageService'
 
 /** 环形缓冲容量：游标在这窗口内的断线续传纯内存命中，更早的客户端走 gap 重同步 */
-const CAP = 5000
-/** 启动时从 event_log 回填的条数（重启后 SSE 客户端 Last-Event-ID 还能续上） */
-const BOOT_SEED = 500
+const CAP = 2000
 /** 慢客户端背压阈值（字节）：超过就跳积压发 gap，不拖垮主进程 */
 const LAG_BYTES = 256 * 1024
 /** 心跳间隔：防代理/网关掐空闲连接 */
@@ -51,7 +49,6 @@ export class EventHub {
 
   start(): void {
     if (this.unsubscribe) return
-    for (const event of this.storage.eventLogRecent(BOOT_SEED)) this.push(event)
     this.unsubscribe = this.bus.subscribe((event) => this.push(event))
     this.heartbeat = setInterval(() => {
       for (const client of this.clients) {

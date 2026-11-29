@@ -15,21 +15,11 @@ import type { StorageService } from './StorageService'
  */
 export class ScriptService {
   /**
-   * 场景内容被 Agent 改动后的回调（appendScene/updateScene/removeScene）：
-   * index.ts 接到 DraftUnitService.refreshRenderedStaleness，让改稿入口触发预制音频的 stale 检测
-   */
-  onContentChanged: ((programId: string) => void) | null = null
-
-  /**
    * 节目配置落库后的回调（saveProgram / 音色、白名单、互动总闸等都在里面）：
    * index.ts 接到 AgentService.refreshProgramGate，让播出中改的自动响应白名单/互动总闸立即生效
    */
   onProgramsChanged: ((programId: string) => void) | null = null
 
-  /**
-   * 剧本被写后的统一通知：绑它的节目要做预制资产 stale 检测（onContentChanged），
-   * 界面刷新由 storage.onDataChanged('scripts') 兜底，这里只负责「引擎侧要不要重算」
-   */
   constructor(private readonly storage: StorageService) {}
 
   // ---------- 编排（Scenes，已并入节目：不再有独立剧本资产，UI/工具只认节目） ----------
@@ -65,7 +55,6 @@ export class ScriptService {
     const program = this.storage.programList().find((p) => p.id === programId)
     if (!program) throw new Error('节目不存在')
     this.storage.programSave({ ...program, plan: { scenes }, updatedAt: Date.now() })
-    this.onContentChanged?.(programId)
     this.onProgramsChanged?.(programId)
     return scenes
   }
@@ -159,21 +148,6 @@ export class ScriptService {
     if (idx < 0 || idx >= scenes.length) return null
     this.storage.programSetSceneIdx(program.id, idx)
     return { scene: scenes[idx], index: idx, total: scenes.length }
-  }
-
-  // ---------- 预制音频（Scene.rendered，docs/10 §9.6） ----------
-
-  /**
-   * 写/清某场景的整章预制音频引用（存在 scripts.scenes JSON 内）。
-   * 走 storage 的专用通道；不动 updatedAt：预制产物更新不是用户编辑剧本，不该触发版本冲突误判。
-   */
-  setSceneRendered(programId: string, sceneId: string, rendered: ScriptScene['rendered'] | null): void {
-    const program = this.storage.programList().find((p) => p.id === programId)
-    if (!program) return
-    const scenes = program.plan.scenes.map((scene) =>
-      scene.id === sceneId ? { ...scene, ...(rendered ? { rendered } : { rendered: undefined }) } : scene
-    )
-    this.storage.programSave({ ...program, plan: { scenes }, updatedAt: Date.now() })
   }
 
   // ---------- 主播自编剧本（create_scene/update_scene/remove_scene 工具的后端） ----------

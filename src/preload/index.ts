@@ -51,7 +51,6 @@ import type {
   ProgramExportOptions,
   ProgramExportProgress,
   ProgramExportResult,
-  ProgramGateResult,
   ProgramInput,
   Material,
   MaterialInput,
@@ -369,6 +368,17 @@ const api = {
       ipcRenderer.invoke(IPC.voiceUploadSample, bytes, ext) as Promise<
         { ok: true; path: string } | { ok: false; error: string }
       >,
+    inspectSample: (filePath: string) =>
+      ipcRenderer.invoke(IPC.voiceInspectSample, filePath) as Promise<{
+        ok: boolean
+        grade: 'good' | 'warn' | 'bad'
+        durationSec: number
+        voicedSec: number
+        meanVolumeDb: number | null
+        willAutoTrim: boolean
+        summary: string
+        warnings: string[]
+      }>,
     /** 传本地样本到临时文件站，换回公网直链（百炼复刻只接受 URL） */
     uploadTemp: (filePath: string) =>
       ipcRenderer.invoke(IPC.voiceUploadTemp, filePath) as Promise<TempUploadResult>,
@@ -512,36 +522,13 @@ const api = {
       ipcRenderer.invoke(IPC.programProduceAudio, id, voiceOverride) as Promise<ProduceAudioResult>,
     /** 生产前的合成计划摘要（声音选择弹窗）：段数、就绪/待合成计数、声音描述、粗估时长 */
     producePlan: (id: string) => ipcRenderer.invoke(IPC.programProducePlan, id) as Promise<ProducePlanInfo>,
-    /** 预制节目正式播放门禁：所有单元 ready + 文件存在 + 指纹一致才 ok；未通过时 failures 带原因，不静默跳过 */
-    playGate: (id: string) => ipcRenderer.invoke(IPC.programPlayGate, id) as Promise<ProgramGateResult>,
     /** 节目的编排（场景序列） */
     scenes: (id: string) => ipcRenderer.invoke(IPC.programScenesGet, id) as Promise<ScriptScene[]>,
     plans: () => ipcRenderer.invoke(IPC.programPlans) as Promise<Script[]>,
     saveScenes: (id: string, scenes: ScriptScene[]) =>
       ipcRenderer.invoke(IPC.programScenesSave, id, scenes) as Promise<{ ok: boolean; error?: string }>,
-    /** 节目音频进度（单元总数/ready/synthesizing/pending/failed/stale） */
+    /** 节目音频进度（段总数/ready/synthesizing/pending/failed） */
     audioProgress: (id: string) => ipcRenderer.invoke(IPC.programAudioProgress, id) as Promise<ProgramAudioProgress>,
-    /** 预制节目按章跳播：装池提到队首并打断当前条目立即播；already=true 表示这章正在播 */
-    playUnit: (id: string, target: { kind: 'scene' | 'draftUnit'; id: string }) =>
-      ipcRenderer.invoke(IPC.programPlayUnit, id, target) as Promise<{
-        ok: boolean
-        title?: string
-        already?: boolean
-        error?: string
-      }>,
-    /** 导入外部音频（预制节目）：主进程弹文件选择框（mp3/wav/m4a），挂到指定 Scene/DraftUnit；取消返回 ok:false */
-    importAudio: (id: string, target: { kind: 'scene' | 'draftUnit'; id: string }) =>
-      ipcRenderer.invoke(IPC.programImportAudio, id, target) as Promise<
-        { ok: true; audioPath: string } | { ok: false; error: string }
-      >,
-    /** 订阅预制音频资产变化（rendered 更新），返回取消订阅函数 */
-    onAudioEvent: (cb: (payload: { programId: string }) => void) => {
-      const listener = (_e: Electron.IpcRendererEvent, payload: { programId: string }) => cb(payload)
-      ipcRenderer.on(IPC.programAudioEvent, listener)
-      return () => {
-        ipcRenderer.removeListener(IPC.programAudioEvent, listener)
-      }
-    },
     /** 选导出输出目录（系统目录选择框），取消返回 null */
     pickExportDir: () => ipcRenderer.invoke(IPC.programExportPickDir) as Promise<string | null>,
     /** 节目音频导出：分章/合并、MP3/WAV、响度归一；进度走 onExportEvent；outputDir 传空 = 主进程弹目录选择框 */
@@ -586,6 +573,11 @@ const api = {
     polish: (id: string, mode: 'oral' | 'casual' | 'concise' | 'pause') =>
       ipcRenderer.invoke(IPC.draftUnitPolish, id, mode) as Promise<
         { ok: true; text: string } | { ok: false; error: string }
+      >,
+    /** 单卡原地 AI 改写预览（带自由指令，返回改写候选文本供红绿 Diff 确认） */
+    rewrite: (id: string, instruction: string) =>
+      ipcRenderer.invoke(IPC.draftUnitRewrite, id, instruction) as Promise<
+        { ok: true; text: string; textZh?: string } | { ok: false; error: string }
       >,
     onEvent: (cb: (draftUnit: DraftUnit) => void) => {
       const listener = (_e: Electron.IpcRendererEvent, draftUnit: DraftUnit) => cb(draftUnit)

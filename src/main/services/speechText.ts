@@ -142,6 +142,16 @@ function normalizeSpokenChunk(chunk: string, lexiconEntries: [string, string][])
   // 8. 常见复合斜杠单位（元/月、元/天、元/斤 → 元每月、元每天）
   out = out.replace(/([元块万千])\/([月天日年周次斤箱盒瓶件])/g, '$1每$2')
 
+  // 9. 常见中文口播单位与团购表达（65团100 → 六十五团一百；300km → 三百公里；500ml → 五百毫升；24h → 二十四小时）
+  out = out.replace(/(?<!\d)(\d{1,5})\s*团\s*(\d{1,5})(?!\d)/g, (_m, a: string, b: string) => `${intToZh(Number(a))}团${intToZh(Number(b))}`)
+  out = out.replace(/(?<!\d)(\d+(?:\.\d+)?)\s*km\b/gi, (_m, n: string) => `${numberToZh(n)}公里`)
+  out = out.replace(/(?<!\d)(\d+(?:\.\d+)?)\s*ml\b/gi, (_m, n: string) => `${numberToZh(n)}毫升`)
+  out = out.replace(/(?<!\d)(\d+(?:\.\d+)?)\s*kg\b/gi, (_m, n: string) => `${numberToZh(n)}公斤`)
+  out = out.replace(/(?<!\d)(\d+(?:\.\d+)?)\s*g\b/gi, (_m, n: string) => `${numberToZh(n)}克`)
+  out = out.replace(/(?<!\d)(\d{1,3})\s*h\b/gi, (_m, n: string) => `${intToZh(Number(n))}小时`)
+  // 书面分号/冒号容易诱发播音汇报腔：在中文语境下柔化为短逗号，提升口语自然度
+  out = out.replace(/([一-鿿])[；;：:]/g, '$1，')
+
   return out
 }
 

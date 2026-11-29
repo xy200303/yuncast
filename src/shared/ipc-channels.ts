@@ -138,6 +138,8 @@ export const IPC = {
   voiceClone: 'voice:clone',
   voiceRemove: 'voice:remove',
   voiceUploadSample: 'voice:upload-sample',
+  /** 本地零成本体检复刻参考样本质量（时长 / 气口 / 响度 / 是否自动优选 18s 黄金窗） */
+  voiceInspectSample: 'voice:inspect-sample',
   /** 把本地样本传到临时文件站换公网直链（百炼复刻只收 URL） */
   voiceUploadTemp: 'voice:upload-temp',
   /** 从一段参考音频提取说话风格指令与语速/音调建议（首页一键复刻用） */
@@ -213,24 +215,16 @@ export const IPC = {
   programProduceAudio: 'program:produce-audio',
   /** 生产前的合成计划摘要（声音选择弹窗用）：段数、就绪/待合成计数、声音描述、粗估时长 */
   programProducePlan: 'program:produce-plan',
-  /** 预制节目正式播放门禁（docs/10 §7.8）：结构化结果，未通过不静默跳过 */
-  programPlayGate: 'program:play-gate',
   /** 节目的编排（场景序列）：读/存都按节目走，不再有独立剧本 */
   programScenesGet: 'program:scenes-get',
-  /** 全部节目的编排视图（沿用 Script 形状，渲染层算音频单元用） */
+  /** 全部节目的编排视图（沿用 Script 形状） */
   programPlans: 'program:plans',
   /** 让界面切到指定页（演示/录屏用：外部调用把直播台推到前台） */
   uiNavigate: 'ui:navigate',
   programScenesSave: 'program:scenes-save',
-  /** 节目音频进度（单元总数/ready/synthesizing/failed/stale/pending） */
+  /** 节目音频进度（段总数/ready/synthesizing/pending/failed） */
   programAudioProgress: 'program:audio-progress',
-  /** 导入外部音频（§7.4）：主进程弹文件选择框，挂到指定 Scene/DraftUnit 的 rendered */
-  programImportAudio: 'program:import-audio',
-  /** 预制节目按段跳播（docs/10 §11.5 上一段/下一段/段点播）：装池提到队首并打断当前条目 */
-  programPlayUnit: 'program:play-unit',
-  /** main → renderer：预制音频资产变化（Scene/DraftUnit 的 rendered 更新，渲染层刷新进度） */
-  programAudioEvent: 'program:audio-event',
-  /** 节目音频导出（docs/10 §8.3）：分章/合并、MP3/WAV、响度归一，逐单元进度走 programExportEvent */
+  /** 节目音频导出：分段/合并、MP3/WAV、响度归一，进度走 programExportEvent */
   programExport: 'program:export',
   /** 取消进行中的导出（杀 ffmpeg、清临时文件，已产出的成品文件保留） */
   programExportCancel: 'program:export-cancel',
@@ -262,6 +256,8 @@ export const IPC = {
   draftUnitSynthesize: 'draft-unit:synthesize',
   /** 单卡一键口语润色（更口语 / 更松弛 / 更精简 / 加自然停顿） */
   draftUnitPolish: 'draft-unit:polish',
+  /** 单卡原地 AI 改写预览（返回候选稿供前端红绿 Diff 预览，不立即落库） */
+  draftUnitRewrite: 'draft-unit:rewrite',
   /** 批量预合成（异步，进度走 draftUnitEvent） */
   /** main → renderer：单条话术状态变化（预合成进度） */
   draftUnitEvent: 'draft-unit:event',

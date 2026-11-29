@@ -8,6 +8,7 @@ import {
   Settings,
   Sparkles,
   Square,
+  TriangleAlert,
   Upload,
   Volume2
 } from 'lucide-react'
@@ -89,6 +90,7 @@ export function AudioCloneDialog({
   const [samplePath, setSamplePath] = useState('')
   const [doCloneVoice, setDoCloneVoice] = useState(true)
   const [doExtractStyle, setDoExtractStyle] = useState(true)
+  const [autoWriteAfter, setAutoWriteAfter] = useState(false)
   const [connectionId, setConnectionId] = useState('')
   const [modelId, setModelId] = useState('')
   const [voiceName, setVoiceName] = useState('')
@@ -97,6 +99,12 @@ export function AudioCloneDialog({
   const [seconds, setSeconds] = useState(0)
   const [busyStep, setBusyStep] = useState('')
   const [previewPlaying, setPreviewPlaying] = useState(false)
+  const [sampleQc, setSampleQc] = useState<{
+    grade: 'good' | 'warn' | 'bad'
+    summary: string
+    warnings: string[]
+  } | null>(null)
+  const [inspecting, setInspecting] = useState(false)
 
   const recorderRef = useRef<MediaRecorder | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
@@ -143,6 +151,30 @@ export function AudioCloneDialog({
     if (!open) stopRecording()
     return () => stopRecording()
   }, [open])
+
+  // 选中或录完参考样本后，本地零成本跑一次质量体检（~30ms）
+  useEffect(() => {
+    if (!open || !samplePath) {
+      setSampleQc(null)
+      return
+    }
+    let cancelled = false
+    setInspecting(true)
+    void window.api.voice
+      .inspectSample(samplePath)
+      .then((res) => {
+        if (!cancelled) setSampleQc({ grade: res.grade, summary: res.summary, warnings: res.warnings })
+      })
+      .catch(() => {
+        if (!cancelled) setSampleQc(null)
+      })
+      .finally(() => {
+        if (!cancelled) setInspecting(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, samplePath])
 
   const pickAudio = async () => {
     const picked = await window.api.dialog.pickFile('参考音频或视频', ['mp3', 'wav', 'm4a', 'mp4', 'flac', 'ogg', 'webm', 'mov'])
@@ -383,6 +415,46 @@ export function AudioCloneDialog({
                 </Button>
               </div>
             </div>
+            {/* 样本本地质量体检徽章 */}
+            {samplePath && !recording && (inspecting || sampleQc) && (
+              <div
+                className={cn(
+                  'mt-3 rounded-lg border px-3 py-2 text-[11.5px] leading-relaxed',
+                  inspecting
+                    ? 'border-border/70 bg-background/70 text-muted-foreground'
+                    : sampleQc?.grade === 'good'
+                      ? 'border-emerald-500/30 bg-emerald-500/[0.06] text-emerald-800 dark:text-emerald-300'
+                      : sampleQc?.grade === 'bad'
+                        ? 'border-destructive/35 bg-destructive/[0.06] text-destructive'
+                        : 'border-amber-500/35 bg-amber-500/[0.07] text-amber-800 dark:text-amber-200'
+                )}
+              >
+                {inspecting ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Loader2 className="size-3 animate-spin" />
+                    正在体检样本音质与黄金人声窗…
+                  </span>
+                ) : sampleQc ? (
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-1.5 font-medium">
+                      {sampleQc.grade === 'good' ? (
+                        <CheckCircle2 className="size-3.5 shrink-0" />
+                      ) : (
+                        <TriangleAlert className="size-3.5 shrink-0" />
+                      )}
+                      <span>{sampleQc.summary}</span>
+                    </div>
+                    {sampleQc.warnings.length > 0 && (
+                      <ul className="list-disc space-y-0.5 pl-5 text-[11px] opacity-90">
+                        {sampleQc.warnings.map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            )}
           </div>
 
           {/* 步骤 2：复刻目标组合 */}
@@ -517,18 +589,22 @@ export function AudioCloneDialog({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t bg-background px-6 py-3">
-          <Button variant="ghost" size="sm" disabled={Boolean(busyStep)} onClick={() => onOpenChange(false)}>
-            取消
-          </Button>
+        <div className="flex shrink-0 items-center justify-between gap-3 border-t bg-background px-6 py-3">
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground hover:text-foreground">
+            <Checkbox
+              checked={autoWriteAfter}
+              disabled={Boolean(busyStep)}
+              onCheckedChange={(v) => setAutoWriteAfter(v === true)}
+            />
+            <span>完成后自动生成首稿</span>
+          </label>
           <div className="flex items-center gap-2">
-            <Button size="sm" variant="outline" disabled={!canRun} onClick={() => void execute(false)}>
-              <CheckCircle2 className="size-3.5" />
-              复刻并应用到本场
+            <Button variant="ghost" size="sm" disabled={Boolean(busyStep)} onClick={() => onOpenChange(false)}>
+              取消
             </Button>
-            <Button size="sm" disabled={!canRun} onClick={() => void execute(true)}>
+            <Button size="sm" disabled={!canRun} onClick={() => void execute(autoWriteAfter)}>
               <Sparkles className="size-3.5" />
-              复刻并去写稿
+              复刻并应用
             </Button>
           </div>
         </div>

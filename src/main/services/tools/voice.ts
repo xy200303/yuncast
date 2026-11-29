@@ -4,7 +4,6 @@ import { dirname } from 'node:path'
 import { Type } from 'typebox'
 import { TTS_PROVIDER_SHORT, type VoiceRecord } from '../../../shared/types'
 import { defineTool, type ToolCtx } from './types'
-import { compareVoiceMetrics } from '../audio/voiceMetrics'
 
 /**
  * 音色域：音色库查/改名/改风格指令/删/克隆 + 外部合成。
@@ -257,149 +256,6 @@ export const voiceTools = [
   }),
 
   defineTool({
-    name: 'voice_calibrate',
-    label: '校准音色参数',
-    domain: 'voice',
-    risk: 'write',
-    expose: { agent: true, mcp: true },
-    description:
-      '克隆 AB 验收 + 参数校准：测目标样本（基频/语速/气声/停顿/响度），用**样本原话**让当前音色合成一遍并同样实测，' +
-      '给 0~100 的相似分与逐维差异，自动迭代出最贴的 rate/pitch（语速进 8% 容差就停）。' +
-      'applyInstruction=true 时把解析出的新指令写进音色；返回的 rate 就是该音色的"本速基准"（下次 speak/draft_write 传它）。' +
-      'samplePath 本地文件会先上传临时文件站换公网直链。',
-    parameters: Type.Object({
-      voiceId: Type.String({ description: '音色库记录 id（voice_list 的 id）' }),
-      samplePath: Type.Optional(Type.String({ description: '目标样本本地路径（mp3/wav/m4a）' })),
-      sampleUrl: Type.Optional(Type.String({ description: '目标样本公网地址（和 samplePath 二选一）' })),
-      text: Type.Optional(Type.String({ description: '探针文本（默认一句 25 字左右的朗读句）' })),
-      instruction: Type.Optional(Type.String({ description: '本次合成用的指令（默认用音色上已有的）' })),
-      rate: Type.Optional(Type.Number({ description: '本次合成语速倍率（默认 1.0）' })),
-      pitch: Type.Optional(Type.Number({ description: '本次合成音调倍率（默认 1.0）' })),
-      applyInstruction: Type.Optional(Type.Boolean({ description: '把解析出的新指令写进音色（默认 false）' })),
-      useSampleText: Type.Optional(
-        Type.Boolean({
-          description: '用样本的原话做探针文本（默认 true，语速对比才严谨；false 用 text 或默认句）'
-        })
-      ),
-      autoTune: Type.Optional(
-        Type.Boolean({ description: '自动迭代：按建议 rate 再合一次并复测，直到语速进容差（默认 true，最多 2 轮）' })
-      )
-    }),
-    handler: async (ctx, params) => {
-      if (!ctx.audioStyle) return '音频风格解析服务没接上'
-      if (!ctx.tts) return '语音合成服务没接上'
-      const record = ctx.voices?.list().find((v) => v.id === params.voiceId.trim())
-      if (!record) return `音色 ${params.voiceId} 不存在（用 voice_list 拿正确的 id）`
-      const analysis = await ctx.audioStyle.analyze({
-        samplePath: params.samplePath,
-        sampleUrl: params.sampleUrl,
-        scene: '真实节目/直播场景，正常发声位置与音量'
-      })
-      if (!analysis.ok) return `解析失败：${analysis.error}`
-      const target = analysis.metrics
-      if (!target) return '目标样本测量失败（可能是静音或格式不支持）'
-      // 探针文本优先用样本原话：不同字数的句子语速不可比（"你好"和"今晚我们慢慢聊"字/秒差一大截）
-      let text = params.text?.trim() ?? ''
-      const useSampleText = params.useSampleText !== false
-      if (!text && useSampleText) {
-        const heard = await ctx.audioStyle.transcribe({
-          samplePath: params.samplePath,
-          sampleUrl: params.sampleUrl
-        })
-        if (heard.ok && heard.text.trim()) text = heard.text.trim()
-      }
-      if (!text) text = '晚上好，欢迎收听今晚的节目，我们慢慢聊，不着急。'
-      // 探针文本里的演法标记会干扰测量（停顿/情绪不是音色本身），先剥掉
-      const plainText = text.replace(/<[^>]+>/g, '')
-      const chars = (plainText.match(/[一-鿿]/g) ?? []).length
-      const instruction = params.instruction?.trim() || record.instruction || analysis.style
-      let rate = params.rate ?? 1
-      const pitch = params.pitch ?? 1
-
-      const runProbe = async (): Promise<{ path: string; metrics: Awaited<ReturnType<typeof ctx.audioStyle.measure>>; cps: number }> => {
-        const path = await ctx.tts!.synthesize(`calib-${Date.now()}`, plainText, record.voiceType, undefined, {
-          instruction,
-          rate,
-          pitch
-        })
-        const metrics = await ctx.audioStyle!.measure(path)
-        const cps = metrics.speechSeconds > 0 ? chars / metrics.speechSeconds : 0
-        return { path, metrics, cps }
-      }
-
-      let probe = await runProbe()
-      const rateLimit = { min: 0.85, max: 1.3 }
-      const autoTune = params.autoTune !== false
-      let rounds = 1
-      let tunedRate: number | null = null
-      // 自动迭代：语速差超过 8% 就按比例再合一遍，最多 2 轮（每次合成都是真花钱，别无限试）
-      while (autoTune && rounds < 3 && target.charsPerSec > 0 && probe.cps > 0) {
-        const ratio = target.charsPerSec / probe.cps
-        if (Math.abs(ratio - 1) <= 0.08) break
-        const next = Math.min(rateLimit.max, Math.max(rateLimit.min, Number((rate * ratio).toFixed(2))))
-        if (next === rate) break
-        rate = next
-        tunedRate = next
-        probe = await runProbe()
-        rounds++
-      }
-
-      const comparison = compareVoiceMetrics(target, { ...probe.metrics, charsPerSec: Number(probe.cps.toFixed(2)) }, target.charsPerSec)
-      // 语速撞到 TTS 的 rate 上下限还差一截：别假装调好了，给可执行的补偿办法（补停顿）
-      const atRateEdge = rate <= rateLimit.min || rate >= rateLimit.max
-      const cpsGap = target.charsPerSec > 0 && probe.cps > 0 ? target.charsPerSec / probe.cps : 1
-      let speedNote = ''
-      if (Math.abs(cpsGap - 1) > 0.08) {
-        const sentences = Math.max(1, (plainText.match(/[。！？!?]/g) ?? []).length)
-        const needMs = Math.round((chars / target.charsPerSec - chars / probe.cps) / sentences * 1000)
-        const pctOff = Math.abs(Math.round((1 / cpsGap - 1) * 100))
-        const core = atRateEdge
-          ? `语速已到 rate ${rateLimit.min}~${rateLimit.max} 的边界（当前 ${rate}）仍差 ${pctOff}%：这个音色的本速和人声本来就差这么多，硬压会失真。`
-          : `语速还差 ${pctOff}%：把 rate 改到 ${Math.min(rateLimit.max, Math.max(rateLimit.min, Number((rate * cpsGap).toFixed(2))))} 再合成。`
-        speedNote =
-          core +
-          (needMs > 0
-            ? `\n    更好的补偿：正文每句后加 <pause>${Math.min(800, Math.max(120, needMs))}</pause> 把气口补回来（目标停顿 ${Math.round((target.silenceRatio ?? 0) * 100)}%，实测 ${Math.round((probe.metrics.silenceRatio ?? 0) * 100)}%）。`
-            : '')
-      }
-      const pitchRatio = target.f0Median && probe.metrics.f0Median ? target.f0Median / probe.metrics.f0Median : 1
-      const pitchSuggestion =
-        Math.abs(pitchRatio - 1) >= 0.03
-          ? Math.min(1.1, Math.max(0.9, Number((pitchRatio * pitch).toFixed(2))))
-          : null
-      if (params.applyInstruction && analysis.style) {
-        const updated = ctx.voices?.update(record.id, { instruction: analysis.style })
-        if (updated && !updated.ok) return `音色指令写入失败：${updated.error}`
-      }
-      const fmt = (m: typeof target, label: string) =>
-        `${label}：时长 ${m.duration}s / 发声 ${m.speechSeconds}s / 停顿 ${Math.round(m.silenceRatio * 100)}% / ` +
-        `语速 ${m.charsPerSec} 字每秒 / 基频中位 ${m.f0Median ?? '—'}Hz（${m.f0P10 ?? '—'}~${m.f0P90 ?? '—'}） / ` +
-        `浊音占比 ${m.voicedRatio ?? '—'} / 起伏 ${m.energyStd ?? '—'}dB`
-      const dimLines = comparison.dims.map(
-        (d) =>
-          `- ${d.ok ? '✅' : '⚠️'} ${d.label}：目标 ${d.target ?? '—'} → 实测 ${d.actual ?? '—'}` +
-          `（${d.ok ? '在容差内' : d.hint}）`
-      )
-      return [
-        `克隆验收「${record.name}」（${analysis.model}）· 相似分 ${comparison.score}/100 —— ${comparison.verdict}`,
-        fmt(target, '目标样本'),
-        fmt({ ...probe.metrics, charCount: chars, charsPerSec: Number(probe.cps.toFixed(2)) }, `当前合成（rate=${rate}${rounds > 1 ? `，自动调过 ${rounds - 1} 轮` : ''}）`),
-        '',
-        '逐维对比：',
-        ...dimLines,
-        '',
-        `建议：rate=${rate}${tunedRate ? '（已自动试到这个值）' : ''}，pitch=${pitchSuggestion ?? '保持 1.0'}` +
-          `——rate 是这个音色的本速基准，之后 speak/draft_write 默认带它，只有要更急/更慢时才改`,
-        speedNote,
-        `探针文本（${chars} 字）：${plainText.slice(0, 60)}${plainText.length > 60 ? '…' : ''}`,
-        analysis.style ? `解析出的指令：${analysis.style}${params.applyInstruction ? '（已写入音色）' : ''}` : ''
-      ]
-        .filter(Boolean)
-        .join('\n')
-    }
-  }),
-
-  defineTool({
     name: 'voice_transcribe',
     label: '听音频转写',
     domain: 'voice',
@@ -461,8 +317,7 @@ export const voiceTools = [
       const result = await ctx.audioStyle.analyze({
         samplePath: params.samplePath,
         sampleUrl: params.sampleUrl,
-        scene: params.scene,
-        focus: params.focus,
+        focus: [params.scene, params.focus].filter(Boolean).join('；') || undefined,
         model: params.model
       })
       if (!result.ok) return `解析失败：${result.error}`

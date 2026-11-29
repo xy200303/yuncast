@@ -20,22 +20,33 @@ const FISH_PARAMS: ParamSpec[] = [
   },
   {
     key: 'temperature',
-    label: '表现力温度',
+    label: '表现力温度 (temperature)',
     type: 'number',
     min: 0.1,
     max: 1,
     step: 0.05,
-    default: 0.7,
-    help: '越高语气起伏越丰富，越低越稳重'
+    default: 0.8,
+    help: 'S2 官方口语甜点为 0.8（0.7 偏拘谨朗读，>0.9 偶发跳字）'
   },
   {
     key: 'top_p',
-    label: '采样 Top-P',
+    label: '核采样 (top_p)',
     type: 'number',
     min: 0.1,
     max: 1,
     step: 0.05,
-    default: 0.7
+    default: 0.8,
+    help: 'S2 官方推荐 0.8，兼顾口语灵动感与吐字稳定'
+  },
+  {
+    key: 'chunk_length',
+    label: '单块上下文长度 (chunk_length)',
+    type: 'number',
+    min: 100,
+    max: 300,
+    step: 10,
+    default: 250,
+    help: '100~300：中文整段口播设 250 比默认 200 句内语调更连贯不断气'
   },
   {
     key: 'latency',

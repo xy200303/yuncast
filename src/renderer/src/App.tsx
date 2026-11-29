@@ -23,6 +23,8 @@ import { useLiveStore } from './stores/useLiveStore'
 import { useProjectStore } from './stores/useProjectStore'
 import { audioEngine } from './audio/engine'
 import { syncOutputDevices } from './audio/outputDevice'
+import { initScreenRecorder } from './audio/screenRecorder'
+import { initVirtualCursor } from './overlay/virtualCursor'
 import { streamPlayer } from './audio/streamPlayer'
 
 const PAGES: Record<NavPage, ComponentType> = {
@@ -99,6 +101,8 @@ export default function App() {
   // 播放调度在主进程：这里只把推来的 PCM 排播出声、把电平显示出来。
   useEffect(() => {
     if (!('api' in window)) return
+    const offScreenRec = initScreenRecorder()
+    initVirtualCursor()
     audioEngine.init({ onHumanSpeaking: () => {} })
     const offPcm = window.api.audio.onPcm((payload) => {
       streamPlayer.push(
@@ -133,6 +137,7 @@ export default function App() {
     })
     void window.api.pool.snapshot().then(setPool)
     return () => {
+      offScreenRec()
       offPcm()
       offEnd()
       offLevel()

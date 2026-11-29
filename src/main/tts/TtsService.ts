@@ -116,7 +116,7 @@ export class TtsService {
    */
   private cacheKey(text: string, route: TtsRoute, acousticProfile: string): string {
     const payload = JSON.stringify({
-      v: 4,
+      v: 6,
       p: route.provider,
       c: route.connection.id,
       m: route.modelId,
@@ -158,6 +158,23 @@ export class TtsService {
   /** 缓存别名命中 → 项目里的音频文件；文件没了顺手清掉别名 */
   private cachedPathFor(cacheKey: string): string | null {
     return this.files.cachedPath(cacheKey)
+  }
+
+  /**
+   * 0ms 纯本地缓存快查：检查某句口语短词在当前音色与收音预设下是否已有落盘音频（绝不发起网络请求）。
+   * 供 MicroPhraseCache 在气口让位、弹幕秒接、断点续播与双人轻附和时零延迟直取。
+   */
+  findCachedAudio(text: string, voiceId?: string, programId?: string, perf?: SynthPerformance): string | null {
+    try {
+      const route = this.withPerformance(this.route(voiceId), perf, programId)
+      const acousticProfile = this.storage.getConfig().tts.acousticProfile ?? 'live_mic'
+      const lexicon = programId ? this.storage.sessionConfigLatest(programId)?.pronunciationDict : undefined
+      const cleaned = toSpeechText(text, lexicon)
+      if (!cleaned.trim()) return null
+      return this.cachedPathFor(this.cacheKey(cleaned, route, acousticProfile))
+    } catch {
+      return null
+    }
   }
 
   /** 路径归不归项目管（合成音频/附件）：调用方删「临时」文件前必须先问，托管文件别处还在引用 */
@@ -389,16 +406,31 @@ export class TtsService {
       }
     }
     if (route.model.instruction) {
-      const rawInstruction =
-        clampInstruction(perf?.instruction) ||
-        this.programInstruction(programId) ||
-        this.voiceInstruction(route)
+      const voiceBase = this.voiceInstruction(route)
+      const progBase = this.programInstruction(programId)
+      const segDelivery = clampInstruction(perf?.instruction)
+      let rawInstruction = ''
+      if (route.isClone && voiceBase) {
+        // 复刻音色死守声线 DNA 基座：绝不让单段 delivery 把提取好的真实发声位置与快节奏直播底色冲掉，杜绝段与段之间变成不同人或忽快忽慢
+        const base = voiceBase
+        if (segDelivery && segDelivery !== base) {
+          const isFastBase = /偏快|轻快|连贯|快节奏|干练|冲劲/.test(base + progBase)
+          const cleanedSeg = isFastBase
+            ? segDelivery.replace(/慢悠悠|半信半疑地慢问|放轻放缓|慢入|慢慢|放缓/g, '自然利落')
+            : segDelivery
+          rawInstruction = clampInstruction(`${base.replace(/[。！!]+$/, '')}；本段情绪：${cleanedSeg}`)
+        } else {
+          rawInstruction = base
+        }
+      } else {
+        rawInstruction = segDelivery || progBase || voiceBase
+      }
       const instruction = sanitizeAcousticInstruction(rawInstruction)
       if (instruction) params = { ...params, instruction }
     }
     if (perf?.rate !== undefined && Number.isFinite(perf.rate)) {
-      // 严控单段语速波动在 0.94~1.10 的自然口语区间，杜绝双人/多人轮次间忽慢忽快
-      const rate = Math.min(1.1, Math.max(0.94, perf.rate))
+      // 支持 0.85~1.35 自然倍速区间（对齐高密度快节奏直播 1.08~1.20x 与舒缓电台 0.92x）
+      const rate = Math.min(1.35, Math.max(0.85, perf.rate))
       if (declares('rate')) params = { ...params, rate: Math.round(rate * 100) / 100 }
       else if (declares('speech_rate')) params = { ...params, speech_rate: Math.round((rate - 1) * 100) }
     }
@@ -411,13 +443,13 @@ export class TtsService {
         params = { ...params, pitch: Math.max(-12, Math.min(12, Math.round(12 * Math.log2(pitch)))) }
       }
     }
-    // 情感（火山 emotion + emotion_scale / MiniMax emotion）：默认克制在 2.5，避免 4 偏过演
+    // 情感（火山 emotion + emotion_scale / MiniMax emotion）：火山官方非线性默认值为 4
     if ((route.provider === 'volcano' || route.provider === 'minimax') && declares('emotion') && perf?.emotion?.trim()) {
       if (route.provider === 'volcano') {
         const scale =
           perf.emotionScale !== undefined && Number.isFinite(perf.emotionScale)
             ? Math.min(5, Math.max(1, perf.emotionScale))
-            : asNumber(params.emotion_scale, 2.5)
+            : asNumber(params.emotion_scale, 4)
         params = { ...params, emotion: perf.emotion.trim(), emotion_scale: scale }
       } else {
         params = { ...params, emotion: perf.emotion.trim() }
@@ -539,7 +571,12 @@ export class TtsService {
     } else if (route.provider === 'fish') {
       await synthesizeFishAdapter(sendText, outPath, route, signal)
     } else if (route.provider === 'elevenlabs') {
-      await synthesizeElevenLabsAdapter(sendText, outPath, route, signal, context)
+      const fallbackPrev = programId ? this.lastSpokenTail.get(programId) : undefined
+      const mergedCtx =
+        context?.prevText || context?.nextText || fallbackPrev
+          ? { prevText: context?.prevText ?? fallbackPrev, nextText: context?.nextText }
+          : undefined
+      await synthesizeElevenLabsAdapter(sendText, outPath, route, signal, mergedCtx)
     } else {
       const sectionId = programId ? this.sectionIdFor(programId) : undefined
       await synthesizeVolcanoAdapter(sendText, outPath, route, signal, sectionId)
@@ -592,10 +629,10 @@ export class TtsService {
     }
     this.cacheMisses += 1
 
-    // V3 成本与韵律铁律：整段 1 次合成（绝不再按 <pause> 暴力拆成多次 API 调用），
-    // 支持原生停顿的走厂商方言，可打断由本地免费 FFmpeg 气口断点完成。
-    const tempPath = this.files.tmpPath(`${itemId}.${extension}`)
-    const polishedPath = this.files.tmpPath(`${itemId}-polished.${extension}`)
+    // V3 成本与韵律铁律：整段 1 次合成；加随机后缀彻底隔离同一条目并发重配时的临时文件互踩串音
+    const nonce = randomUUID().slice(0, 8)
+    const tempPath = this.files.tmpPath(`${itemId}-${nonce}.${extension}`)
+    const polishedPath = this.files.tmpPath(`${itemId}-${nonce}-polished.${extension}`)
     let finalTemp = tempPath
 
     await this.synthesizeRaw(sendText, tempPath, route, signal, programId, context)
@@ -756,7 +793,13 @@ export class TtsService {
       } else if (route.provider === 'fish') {
         yield* synthesizeFishStreamAdapter(sendText, route, signal)
       } else if (route.provider === 'elevenlabs') {
-        yield* synthesizeElevenLabsStreamAdapter(sendText, route, signal)
+        const prevText = perf?.prevText ?? (programId ? this.lastSpokenTail.get(programId) : undefined)
+        yield* synthesizeElevenLabsStreamAdapter(
+          sendText,
+          route,
+          signal,
+          prevText || perf?.nextText ? { prevText, nextText: perf?.nextText } : undefined
+        )
       } else {
         const sectionId = programId ? this.sectionIdFor(programId) : undefined
         yield* synthesizeVolcanoStreamAdapter(sendText, route, signal, sectionId)

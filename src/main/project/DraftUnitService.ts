@@ -15,6 +15,7 @@ import type { ProjectFiles } from './ProjectFiles'
 import type { ProgramService } from './ProgramService'
 import type { StorageService } from '../db/StorageService'
 import type { TtsService } from '../tts/TtsService'
+import { computeEnergyArcRate } from '../audio/prosodyArc'
 import { orderedDraftUnits, resolveDraftVoice } from './programUnits'
 
 /** 粗估时长：中文口播约 4.5 字/秒（合成计划预计时长用，不是承诺） */
@@ -33,10 +34,11 @@ export class DraftUnitService {
   /** 一批合成结束广播（UI 整体刷新） */
   onBatchDone: ((programId: string) => void) | null = null
 
-  /** 正在后台合成的节目（重入转 dirty，跑完补一轮） */
+  /** 正在后台合成的节目（重入转 dirty，跑完补一轮；删稿/清音频/换模型时可立即 abort 在途合成） */
   private readonly synthRunning = new Set<string>()
   private readonly synthDirty = new Set<string>()
   private readonly synthOverride = new Map<string, ProduceVoiceOverride | undefined>()
+  private readonly synthAborts = new Map<string, AbortController>()
 
   constructor(
     private readonly storage: StorageService,
@@ -44,6 +46,16 @@ export class DraftUnitService {
     private readonly programs: ProgramService,
     private readonly files: ProjectFiles
   ) {}
+
+  /** 中止某节目正在跑的在途批量合成任务（清稿、清音频、换音色时防止旧任务回来覆写新状态） */
+  abortProgramSynthesis(programId: string): void {
+    const ctrl = this.synthAborts.get(programId)
+    if (ctrl) {
+      ctrl.abort()
+      this.synthAborts.delete(programId)
+    }
+    this.synthDirty.delete(programId)
+  }
 
   /** 后台把节目里 pending/failed 的条目按台本顺序合成就绪（带节目锁） */
   async kickSynthesis(programId: string, voiceOverride?: ProduceVoiceOverride): Promise<void> {
@@ -56,10 +68,23 @@ export class DraftUnitService {
     try {
       do {
         this.synthDirty.delete(programId)
+        const ctrl = new AbortController()
+        this.synthAborts.set(programId, ctrl)
         try {
-          await this.synthesizeAll(programId, (u) => this.onEvent?.(u), undefined, this.synthOverride.get(programId))
+          await this.synthesizeAll(
+            programId,
+            (u) => this.onEvent?.(u),
+            ctrl.signal,
+            this.synthOverride.get(programId)
+          )
         } catch (error) {
-          console.warn(`[话术库] 后台合成中断：${error instanceof Error ? error.message : String(error)}`)
+          if (!ctrl.signal.aborted) {
+            console.warn(`[话术库] 后台合成中断：${error instanceof Error ? error.message : String(error)}`)
+          }
+        } finally {
+          if (this.synthAborts.get(programId) === ctrl) {
+            this.synthAborts.delete(programId)
+          }
         }
       } while (this.synthDirty.has(programId))
     } finally {
@@ -114,13 +139,29 @@ export class DraftUnitService {
       )
   }
 
-  /** 新建/编辑。文本变了则作废旧音频（待重新合成） */
+  /** 新建/编辑。任何会影响实际发声的字段（文本/角色/音色/演法/语速/音调）变了都立即作废旧音频与旧 synthVoice */
   save(input: DraftUnitInput, id?: string): DraftUnit {
     if (!input.text.trim()) throw new Error('话术文本不能为空')
     const existing = id
       ? (this.storage.draftUnitList(input.programId).find((u) => u.id === id) ?? null)
       : null
-    const textChanged = existing !== null && existing.text !== input.text.trim()
+    const nextText = input.text.trim()
+    const nextDelivery = input.delivery?.trim() ?? existing?.delivery ?? ''
+    const nextSpeaker = input.speaker !== undefined ? input.speaker.trim().slice(0, 20) : (existing?.speaker ?? '')
+    const nextRate = input.rate ?? existing?.rate
+    const nextPitch = input.pitch ?? existing?.pitch
+    const nextVoiceId = input.voiceId ?? ''
+
+    const textChanged = existing !== null && existing.text !== nextText
+    const audioInvalidated =
+      existing !== null &&
+      (textChanged ||
+        (existing.speaker ?? '') !== nextSpeaker ||
+        (existing.voiceId ?? '') !== nextVoiceId ||
+        (existing.delivery ?? '') !== nextDelivery ||
+        existing.rate !== nextRate ||
+        existing.pitch !== nextPitch)
+
     const existingZhWasSameAsText =
       existing !== null &&
       Boolean(existing.textZh) &&
@@ -128,7 +169,7 @@ export class DraftUnitService {
     const nextTextZh = input.textZh?.trim()
       ? stripSpeechTags(input.textZh.trim())
       : textChanged && existingZhWasSameAsText
-        ? stripSpeechTags(input.text.trim())
+        ? stripSpeechTags(nextText)
         : existing?.textZh
     const draftUnit: DraftUnit = {
       id: id ?? `ut-${randomUUID().replace(/-/g, '').slice(0, 12)}`,
@@ -136,23 +177,27 @@ export class DraftUnitService {
       sceneId: input.sceneId,
       variantIdx: input.variantIdx,
       seq: input.seq ?? existing?.seq ?? this.storage.draftUnitNextSeq(input.programId, input.sceneId),
-      text: input.text.trim(),
+      text: nextText,
       textZh: nextTextZh,
       bitType: input.bitType?.trim() ?? existing?.bitType ?? '',
-      delivery: input.delivery?.trim() ?? existing?.delivery ?? '',
-      speaker: input.speaker !== undefined ? input.speaker.trim().slice(0, 20) : existing?.speaker,
-      rate: input.rate ?? existing?.rate,
-      pitch: input.pitch ?? existing?.pitch,
+      delivery: nextDelivery,
+      speaker: nextSpeaker || undefined,
+      rate: nextRate,
+      pitch: nextPitch,
       pauseAfterMs: input.pauseAfterMs ?? existing?.pauseAfterMs,
-      voiceId: input.voiceId ?? '',
-      audioPath: textChanged ? null : (existing?.audioPath ?? null),
-      status: textChanged ? 'pending' : (existing?.status ?? 'pending'),
-      error: textChanged ? undefined : existing?.error,
+      voiceId: nextVoiceId,
+      synthVoice: audioInvalidated ? '' : (existing?.synthVoice ?? ''),
+      audioPath: audioInvalidated ? null : (existing?.audioPath ?? null),
+      status: audioInvalidated ? 'pending' : (existing?.status ?? 'pending'),
+      error: audioInvalidated ? undefined : existing?.error,
       source: input.source ?? 'initial',
       sources: input.sources ?? [],
       createdAt: existing?.createdAt ?? Date.now()
     }
     this.storage.draftUnitSave(draftUnit)
+    if (audioInvalidated && existing?.audioPath) {
+      this.deleteOrphanAudio([existing.audioPath])
+    }
     this.onDraftChanged?.(input.programId)
     return draftUnit
   }
@@ -165,6 +210,7 @@ export class DraftUnitService {
   }
 
   clear(programId: string, sceneId?: string): void {
+    if (sceneId === undefined) this.abortProgramSynthesis(programId)
     const doomed = this.storage
       .draftUnitList(programId)
       .filter((u) => sceneId === undefined || u.sceneId === sceneId)
@@ -174,12 +220,13 @@ export class DraftUnitService {
     this.onDraftChanged?.(programId)
   }
 
-  /** 清空已合成音频（文稿不动，全部回到 pending 待重合成） */
+  /** 清空已合成音频（文稿不动，全部回到 pending 待重合成，同时中止在途旧合成防回写） */
   clearAudio(programId: string): number {
+    this.abortProgramSynthesis(programId)
     const doomed: (string | null | undefined)[] = []
     let cleared = 0
     for (const u of this.storage.draftUnitList(programId)) {
-      if (u.audioPath || u.status !== 'pending') {
+      if (u.audioPath || u.status !== 'pending' || u.synthVoice) {
         doomed.push(u.audioPath)
         this.storage.draftUnitSetAudio(u.id, 'pending', null, undefined, '')
         this.onEvent?.({ ...u, status: 'pending', audioPath: null, error: undefined, synthVoice: '' })
@@ -187,6 +234,7 @@ export class DraftUnitService {
       }
     }
     this.deleteOrphanAudio(doomed)
+    this.onDraftChanged?.(programId)
     return cleared
   }
 
@@ -228,6 +276,7 @@ export class DraftUnitService {
         : (() => {
             const next = {
               ...found,
+              voiceId: (voice ?? '').trim(),
               delivery: overrides.delivery ?? found.delivery,
               rate: overrides.rate,
               pitch: overrides.pitch,
@@ -238,6 +287,8 @@ export class DraftUnitService {
           })()
     const resolved = this.unitVoice(unit, unit.programId, voice)
     if (!resolved) return { ok: false, error: '这段没有可用音色：先选一个，或设置本场默认音色' }
+    const textSnapshot = unit.text
+    const deliverySnapshot = unit.delivery
     const neighbors = this.neighborsOf(unit.programId, unit.id)
     this.storage.draftUnitSetAudio(unit.id, 'synthesizing', unit.audioPath)
     this.onEvent?.({ ...unit, status: 'synthesizing' })
@@ -254,19 +305,37 @@ export class DraftUnitService {
           nextText: neighbors.nextText
         }
       )
+      // 写回前防竞态校验：合成期间若段落已被删、或文本/演法/目标音色已被改写，绝不能把旧音频贴到新稿子上
+      const latest = this.storage.draftUnitGet(unit.id)
+      const latestVoice = latest ? this.unitVoice(latest, latest.programId, voice) : ''
+      if (
+        !latest ||
+        latest.text !== textSnapshot ||
+        (latest.delivery ?? '') !== (deliverySnapshot ?? '') ||
+        latestVoice !== resolved
+      ) {
+        if (latest) {
+          this.storage.draftUnitSetAudio(latest.id, 'pending', null, undefined, '')
+          this.onEvent?.({ ...latest, status: 'pending', audioPath: null, synthVoice: '' })
+        }
+        return { ok: false, error: '合成期间文稿或音色已变更，旧音频已自动丢弃，请重新配音' }
+      }
       const warn = this.tts.qualityWarningOf(path)
       this.storage.draftUnitSetAudio(unit.id, 'ready', path, warn, resolved)
-      this.onEvent?.({ ...unit, status: 'ready', audioPath: path, error: warn, synthVoice: resolved })
+      this.onEvent?.({ ...latest, status: 'ready', audioPath: path, error: warn, synthVoice: resolved })
       return { ok: true }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      this.storage.draftUnitSetAudio(unit.id, 'failed', null, message.slice(0, 200))
-      this.onEvent?.({ ...unit, status: 'failed', error: message })
+      const latest = this.storage.draftUnitGet(unit.id)
+      if (latest && latest.text === textSnapshot) {
+        this.storage.draftUnitSetAudio(unit.id, 'failed', null, message.slice(0, 200), '')
+        this.onEvent?.({ ...latest, status: 'failed', audioPath: null, error: message, synthVoice: '' })
+      }
       return { ok: false, error: message }
     }
   }
 
-  /** 批量预合成：按台本顺序逐段合成 pending/failed 条目，每段自动携带真实上下文 */
+  /** 批量预合成：按台本顺序逐段合成 pending/failed（以及 synthVoice 与当前目标音色失配的过期段） */
   async synthesizeAll(
     programId: string,
     onProgress?: (u: DraftUnit) => void,
@@ -274,9 +343,15 @@ export class DraftUnitService {
     voiceOverride?: ProduceVoiceOverride
   ): Promise<{ done: number; failed: number }> {
     const ordered = orderedDraftUnits(this.programs.getOutline(programId), this.storage.draftUnitList(programId))
-    const pending = ordered.filter((u) => u.status === 'pending' || u.status === 'failed')
     const explicit = voiceOverride?.voiceId?.trim() ?? ''
     const voiceOf = (u: DraftUnit) => this.unitVoice(u, programId, explicit)
+    const pending = ordered.filter(
+      (u) =>
+        u.status === 'pending' ||
+        u.status === 'failed' ||
+        !u.audioPath ||
+        ((u.synthVoice ?? '') !== '' && u.synthVoice !== voiceOf(u))
+    )
 
     let done = 0
     let failed = 0
@@ -284,23 +359,53 @@ export class DraftUnitService {
     const pace = this.makePacer()
     for (const u of pending) {
       if (signal?.aborted) break
-      const voice = voiceOf(u)
+      const freshBefore = this.storage.draftUnitGet(u.id)
+      if (!freshBefore) continue
+      const voice = voiceOf(freshBefore)
+      const textSnapshot = freshBefore.text
+      const deliverySnapshot = freshBefore.delivery
       const idx = ordered.findIndex((item) => item.id === u.id)
       const prevText = idx > 0 ? stripSpeechTags(ordered[idx - 1].text).trim().slice(-100) : undefined
       const nextText = idx >= 0 && idx < ordered.length - 1 ? stripSpeechTags(ordered[idx + 1].text).trim().slice(0, 100) : undefined
-      this.storage.draftUnitSetAudio(u.id, 'synthesizing', u.audioPath)
-      onProgress?.({ ...u, status: 'synthesizing' })
+      this.storage.draftUnitSetAudio(u.id, 'synthesizing', null, undefined, '')
+      onProgress?.({ ...freshBefore, status: 'synthesizing', audioPath: null, synthVoice: '' })
       try {
         await pace(voice)
-        const audioPath = await this.synthesizeWithRetry(u, voice, synthRetries, signal, { prevText, nextText })
+        if (signal?.aborted) break
+        const audioPath = await this.synthesizeWithRetry(freshBefore, voice, synthRetries, signal, { prevText, nextText })
+        if (signal?.aborted) break
+        // 写回前硬核防竞态：若合成耗时期间文稿文本或目标音色已被改写，丢弃旧音频重标 dirty 再跑一轮
+        const latest = this.storage.draftUnitGet(u.id)
+        if (!latest) continue
+        if (
+          latest.text !== textSnapshot ||
+          (latest.delivery ?? '') !== (deliverySnapshot ?? '') ||
+          voiceOf(latest) !== voice
+        ) {
+          this.storage.draftUnitSetAudio(u.id, 'pending', null, undefined, '')
+          onProgress?.({ ...latest, status: 'pending', audioPath: null, synthVoice: '' })
+          this.synthDirty.add(programId)
+          continue
+        }
         const warn = this.tts.qualityWarningOf(audioPath)
         this.storage.draftUnitSetAudio(u.id, 'ready', audioPath, warn, voice)
-        onProgress?.({ ...u, status: 'ready', audioPath, error: warn, synthVoice: voice })
+        onProgress?.({ ...latest, status: 'ready', audioPath, error: warn, synthVoice: voice })
         done++
       } catch (error) {
+        if (signal?.aborted) {
+          const latest = this.storage.draftUnitGet(u.id)
+          if (latest && latest.status === 'synthesizing') {
+            this.storage.draftUnitSetAudio(u.id, 'pending', null, undefined, '')
+            onProgress?.({ ...latest, status: 'pending', audioPath: null, synthVoice: '' })
+          }
+          break
+        }
         const message = error instanceof Error ? error.message : String(error)
-        this.storage.draftUnitSetAudio(u.id, 'failed', null, message.slice(0, 200))
-        onProgress?.({ ...u, status: 'failed', error: message })
+        const latest = this.storage.draftUnitGet(u.id)
+        if (latest && latest.text === textSnapshot) {
+          this.storage.draftUnitSetAudio(u.id, 'failed', null, message.slice(0, 200), '')
+          onProgress?.({ ...latest, status: 'failed', audioPath: null, error: message, synthVoice: '' })
+        }
         failed++
       }
     }
@@ -425,7 +530,7 @@ export class DraftUnitService {
           signal,
           {
             instruction: u.delivery || undefined,
-            rate: u.rate,
+            rate: computeEnergyArcRate({ id: u.id, bitType: u.bitType, explicitRate: u.rate }),
             pitch: u.pitch,
             emotion: extraPerf?.emotion,
             ttsParams: extraPerf?.ttsParams,

@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { friendlyError } from '../system/errorTranslate'
 import type {
   RemoteTtsVoice,
@@ -45,30 +45,27 @@ export function clampInstruction(raw: unknown): string {
 }
 
 /**
- * 清洗发给单人 TTS 模型的语气指令（防双人/多人模式下语速忽快忽慢）
+ * 清洗发给单人 TTS 模型的语气指令：
+ * 仅剥除「双人对谈/主讲说/搭档接话」等会让单人 TTS 误分裂成两个声线的场控元数据；
+ * 100% 保留导演设定的自然快慢节奏与情绪张力，绝不强行追加「语速平稳自然」压平大模型表现力！
  */
 export function sanitizeAcousticInstruction(raw: string): string {
   let text = clampInstruction(raw)
   if (!text) return ''
   text = text
-    .replace(/(刻意|适当|明显|突然)?(放慢|放缓|减慢|加快|加速|拉快|拉慢)(一下)?(语速|节奏|说话)?/g, '')
-    .replace(/(语速|节奏)(极快|很快|很慢|极慢|偏慢|偏快|急促|飞快|缓慢|慢吞吞)/g, '')
-    .replace(/(一字一顿|拖长音|拉长尾音|极快语速|慢慢说|缓缓道来|急促地)/g, '')
     .replace(/(双人|多人)(自然)?(对谈|聊天|对话|播客)[，,、\s]*/g, '')
-    .replace(/(主讲|搭档|嘉宾|助播)[^，,。；;]{0,16}[，,、\s]*/g, '')
+    .replace(/(主讲|搭档|嘉宾|助播)(负责|来|先|接着)?[^，,。；;]{0,14}[，,、\s]*/g, '')
+  if (!/asmr/i.test(text)) {
+    text = text.replace(
+      /压低声音(说悄悄话)?|压低声(音)?|说悄悄话|悄悄话|咬耳朵|气声耳语|耳语/g,
+      '贴麦放缓加重实声说'
+    )
+  }
+  text = text
     .replace(/[，,、；;]{2,}/g, '，')
     .replace(/^[，,、；;\s]+|[，,、；;\s]+$/g, '')
     .trim()
-  if (!text) return '自然松弛的日常聊天口吻，语速平稳均匀'
-  if (!/语速/.test(text) && Array.from(text).length <= 90) {
-    text = `${text}，语速平稳自然`
-  }
   return clampInstruction(text)
-}
-
-function seedForText(text: string): number {
-  const digest = createHash('sha1').update(text).digest()
-  return digest.readUInt32BE(0) % 65536
 }
 
 function combinedSignal(signal?: AbortSignal): AbortSignal {
@@ -102,6 +99,8 @@ function buildBailianTarget(
   const instruction = route.model.instruction ? clampInstruction(route.params.instruction) : ''
 
   if (route.modelId.startsWith(BAILIAN_QWEN_TTS_PREFIX)) {
+    const isInstructModel = /instruct/i.test(route.modelId)
+    const optimize = String(route.params.optimize_instructions ?? 'true') !== 'false'
     return {
       url: `${ep.generalBase}${BAILIAN_TTS_PATH}`,
       body: {
@@ -110,7 +109,10 @@ function buildBailianTarget(
           text,
           voice: route.voice,
           language_type: String(route.params.language_type ?? '') || 'Auto',
-          ...(instruction ? { instruction } : {})
+          // 百炼 multimodal-generation 端点的指令参数名为复数 instructions + optimize_instructions（仅 instruct 模型有效）
+          ...(isInstructModel && instruction
+            ? { instructions: instruction, optimize_instructions: optimize }
+            : {})
         }
       }
     }
@@ -123,6 +125,10 @@ function buildBailianTarget(
     )
   }
   const maasBase = ep.maasHost(workspaceId)
+  // CosyVoice V3 Plus/Flash 系统音色不支持自由 instruction（仅复刻音色及 V3.5/Qwen-Audio 支持），按需精准透传防 400 报错
+  const supportsFreeInstruction =
+    route.isClone || /^qwen-audio|^cosyvoice-v3\.5/i.test(route.modelId)
+  const explicitSeed = asNumber(route.params.seed, -1)
   return {
     url: `${maasBase}${MAAS_TTS_PATH}`,
     body: {
@@ -135,10 +141,60 @@ function buildBailianTarget(
         volume: asNumber(route.params.volume, 50),
         rate: asNumber(route.params.rate, 1),
         pitch: asNumber(route.params.pitch, 1),
-        seed: seedForText(text),
-        ...(instruction ? { instruction } : {})
+        ...(explicitSeed >= 0 ? { seed: Math.round(explicitSeed) % 65536 } : {}),
+        ...(supportsFreeInstruction && instruction ? { instruction } : {})
       }
     }
+  }
+}
+
+function buildVolcanoPayload(
+  text: string,
+  route: TtsRoute,
+  opts: { format: string; sampleRate: number; sectionId?: string }
+): Record<string, unknown> {
+  const p = route.params
+  const emotion = String(p.emotion ?? '').trim()
+  const pitch = asNumber(p.pitch, 0)
+  const silenceDuration = asNumber(p.silence_duration, 0)
+  const instruction = route.model.instruction ? clampInstruction(p.instruction) : ''
+
+  // 火山 V3 规范：silence_duration / enable_language_detector / disable_markdown_filter / context_texts 均位于 additions 内
+  const additions: Record<string, unknown> = {
+    disable_markdown_filter: false,
+    enable_language_detector: true
+  }
+  if (pitch !== 0) additions.post_process = { pitch }
+  if (silenceDuration > 0) additions.silence_duration = Math.round(silenceDuration)
+  if (route.model.instruction && instruction) {
+    // 官方推荐完整祈使/对话式提示语，让 2.0 大模型更好理解情绪意图
+    const promptText = /[请用说讲读口吻语气]/.test(instruction)
+      ? instruction
+      : `请用${instruction}的语气自然地说`
+    additions.context_texts = [clampInstruction(promptText)]
+  }
+  if (String(p.model ?? '') === 'seed-tts-2.0-expressive') {
+    additions.use_tag_parser = true
+  }
+  if (opts.sectionId && (route.modelId === 'seed-tts-2.0' || route.modelId === 'seed-icl-2.0')) {
+    additions.section_id = opts.sectionId
+  }
+
+  return {
+    text,
+    speaker: route.voice,
+    ...(typeof p.model === 'string' && p.model.trim() ? { model: p.model } : {}),
+    audio_params: {
+      format: opts.format,
+      sample_rate: opts.sampleRate,
+      speech_rate: asNumber(p.speech_rate, 0),
+      loudness_rate: asNumber(p.loudness_rate, 0),
+      // 火山多情感参数：需同时开启 enable_emotion: true，且官方非线性强度默认值为 4
+      ...(emotion
+        ? { enable_emotion: true, emotion, emotion_scale: asNumber(p.emotion_scale, 4) }
+        : {})
+    },
+    additions: JSON.stringify(additions)
   }
 }
 
@@ -154,33 +210,11 @@ export async function synthesizeVolcanoAdapter(
     throw new Error('火山引擎接入缺 API Key：到设置 → 语音合成填新版控制台的 API Key')
   }
   const p = route.params
-  const format = String(p.format ?? 'mp3')
-  const emotion = String(p.emotion ?? '').trim()
-  const pitch = asNumber(p.pitch, 0)
-  const instruction = route.model.instruction ? clampInstruction(p.instruction) : ''
-  const additions: Record<string, unknown> = {}
-  if (pitch !== 0) additions.post_process = { pitch }
-  if (route.model.instruction && instruction) {
-    additions.context_texts = [instruction]
-  }
-  if (String(p.model ?? '') === 'seed-tts-2.0-expressive') additions.use_tag_parser = true
-  if (sectionId && (route.modelId === 'seed-tts-2.0' || route.modelId === 'seed-icl-2.0')) {
-    additions.section_id = sectionId
-  }
-  const reqParams: Record<string, unknown> = {
-    text,
-    speaker: route.voice,
-    ...(typeof p.model === 'string' && p.model.trim() ? { model: p.model } : {}),
-    audio_params: {
-      format,
-      sample_rate: asNumber(p.sample_rate, 24000),
-      speech_rate: asNumber(p.speech_rate, 0),
-      loudness_rate: asNumber(p.loudness_rate, 0),
-      ...(asNumber(p.silence_duration, 0) > 0 ? { silence_duration: asNumber(p.silence_duration, 0) } : {}),
-      ...(emotion ? { emotion, emotion_scale: asNumber(p.emotion_scale, 2.5) } : {})
-    },
-    ...(Object.keys(additions).length > 0 ? { additions: JSON.stringify(additions) } : {})
-  }
+  const reqParams = buildVolcanoPayload(text, route, {
+    format: String(p.format ?? 'mp3'),
+    sampleRate: asNumber(p.sample_rate, 24000),
+    sectionId
+  })
 
   const res = await fetch(VOLCANO_V3_URL, {
     method: 'POST',
@@ -268,31 +302,12 @@ export async function* synthesizeVolcanoStreamAdapter(
 ): AsyncGenerator<{ pcm: Buffer; sampleRate: number }> {
   const apiKey = String(route.connection.params.apiKey ?? '')
   if (!apiKey) throw new Error('火山引擎接入缺 API Key：到设置 → 语音合成填 API Key')
-  const p = route.params
   const sampleRate = 24000
-  const emotion = String(p.emotion ?? '').trim()
-  const pitch = asNumber(p.pitch, 0)
-  const instruction = route.model.instruction ? clampInstruction(p.instruction) : ''
-  const additions: Record<string, unknown> = {}
-  if (pitch !== 0) additions.post_process = { pitch }
-  if (route.model.instruction && instruction) additions.context_texts = [instruction]
-  if (String(p.model ?? '') === 'seed-tts-2.0-expressive') additions.use_tag_parser = true
-  if (sectionId && (route.modelId === 'seed-tts-2.0' || route.modelId === 'seed-icl-2.0')) {
-    additions.section_id = sectionId
-  }
-  const reqParams: Record<string, unknown> = {
-    text,
-    speaker: route.voice,
-    ...(typeof p.model === 'string' && p.model.trim() ? { model: p.model } : {}),
-    audio_params: {
-      format: 'pcm',
-      sample_rate: sampleRate,
-      speech_rate: asNumber(p.speech_rate, 0),
-      loudness_rate: asNumber(p.loudness_rate, 0),
-      ...(emotion ? { emotion, emotion_scale: asNumber(p.emotion_scale, 2.5) } : {})
-    },
-    ...(Object.keys(additions).length > 0 ? { additions: JSON.stringify(additions) } : {})
-  }
+  const reqParams = buildVolcanoPayload(text, route, {
+    format: 'pcm',
+    sampleRate,
+    sectionId
+  })
   const res = await fetch(VOLCANO_V3_URL, {
     method: 'POST',
     headers: {
@@ -464,6 +479,15 @@ export function minimaxBaseUrl(params: Record<string, string | number | boolean>
     : 'https://api.minimaxi.com'
 }
 
+/** MiniMax 合法 emotion 规整（兼容历史误填的 neutral → calm；2.8 模型留空走原生自动情绪最佳） */
+function normalizeMiniMaxEmotion(raw: unknown): string {
+  const val = String(raw ?? '').trim().toLowerCase()
+  if (!val) return ''
+  if (val === 'neutral') return 'calm'
+  const allowed = new Set(['happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised', 'calm', 'fluent'])
+  return allowed.has(val) ? val : ''
+}
+
 export async function synthesizeMiniMaxAdapter(
   text: string,
   outPath: string,
@@ -473,7 +497,7 @@ export async function synthesizeMiniMaxAdapter(
   const apiKey = String(route.connection.params.apiKey ?? '').trim()
   if (!apiKey) throw new Error('MiniMax 接入缺 API Key：到设置 → 语音合成填 API Key')
   const base = minimaxBaseUrl(route.connection.params)
-  const emotion = String(route.params.emotion ?? '').trim()
+  const emotion = normalizeMiniMaxEmotion(route.params.emotion)
   const languageBoost = String(route.params.language_boost ?? '').trim() || 'auto'
   const format = String(route.params.format ?? 'mp3')
   const res = await fetch(`${base}/v1/t2a_v2`, {
@@ -493,6 +517,7 @@ export async function synthesizeMiniMaxAdapter(
         speed: asNumber(route.params.rate, 1),
         vol: asNumber(route.params.vol, 1),
         pitch: Math.round(asNumber(route.params.pitch, 0)),
+        english_normalization: true,
         ...(emotion ? { emotion } : {})
       },
       audio_setting: {
@@ -536,7 +561,7 @@ export async function* synthesizeMiniMaxStreamAdapter(
   const apiKey = String(route.connection.params.apiKey ?? '').trim()
   if (!apiKey) throw new Error('MiniMax 接入缺 API Key：到设置 → 语音合成填 API Key')
   const base = minimaxBaseUrl(route.connection.params)
-  const emotion = String(route.params.emotion ?? '').trim()
+  const emotion = normalizeMiniMaxEmotion(route.params.emotion)
   const languageBoost = String(route.params.language_boost ?? '').trim() || 'auto'
   const sampleRate = 24000
   const res = await fetch(`${base}/v1/t2a_v2`, {
@@ -557,6 +582,7 @@ export async function* synthesizeMiniMaxStreamAdapter(
         speed: asNumber(route.params.rate, 1),
         vol: asNumber(route.params.vol, 1),
         pitch: Math.round(asNumber(route.params.pitch, 0)),
+        english_normalization: true,
         ...(emotion ? { emotion } : {})
       },
       audio_setting: {
@@ -614,6 +640,22 @@ export async function* synthesizeMiniMaxStreamAdapter(
   }
 }
 
+function buildFishBody(text: string, route: TtsRoute, extra: { format: string; sampleRate?: number; defaultLatency: string }): Record<string, unknown> {
+  const speed = asNumber(route.params.rate, 1)
+  return {
+    text,
+    reference_id: route.voice,
+    format: extra.format,
+    ...(extra.sampleRate ? { sample_rate: extra.sampleRate } : {}),
+    normalize: route.params.normalize !== false,
+    chunk_length: Math.max(100, Math.min(300, Math.round(asNumber(route.params.chunk_length, 250)))),
+    latency: String(route.params.latency ?? '').trim() || extra.defaultLatency,
+    temperature: asNumber(route.params.temperature, 0.8),
+    top_p: asNumber(route.params.top_p, 0.8),
+    ...(speed !== 1 ? { prosody: { speed } } : {})
+  }
+}
+
 /** Fish Audio /v1/tts PCM 真流式合成（24kHz s16le 单声道 PCM，balanced 低延迟模式） */
 export async function* synthesizeFishStreamAdapter(
   text: string,
@@ -631,16 +673,7 @@ export async function* synthesizeFishStreamAdapter(
       Authorization: `Bearer ${apiKey}`,
       model: route.modelId
     },
-    body: JSON.stringify({
-      text,
-      reference_id: route.voice,
-      format: 'pcm',
-      sample_rate: sampleRate,
-      latency: String(route.params.latency ?? '').trim() || 'balanced',
-      temperature: asNumber(route.params.temperature, 0.7),
-      top_p: asNumber(route.params.top_p, 0.7),
-      prosody: { speed: asNumber(route.params.rate, 1) }
-    }),
+    body: JSON.stringify(buildFishBody(text, route, { format: 'pcm', sampleRate, defaultLatency: 'balanced' })),
     signal: combinedSignal(signal)
   })
   if (!res.ok) {
@@ -667,17 +700,7 @@ export async function synthesizeFishAdapter(
       Authorization: `Bearer ${apiKey}`,
       model: route.modelId
     },
-    body: JSON.stringify({
-      text,
-      reference_id: route.voice,
-      format,
-      latency: String(route.params.latency ?? '').trim() || 'normal',
-      temperature: asNumber(route.params.temperature, 0.7),
-      top_p: asNumber(route.params.top_p, 0.7),
-      prosody: {
-        speed: asNumber(route.params.rate, 1)
-      }
-    }),
+    body: JSON.stringify(buildFishBody(text, route, { format, defaultLatency: 'normal' })),
     signal: combinedSignal(signal)
   })
   if (!res.ok) {
@@ -695,33 +718,53 @@ export function elevenLabsBaseUrl(params: Record<string, string | number | boole
   return (custom || 'https://api.elevenlabs.io').replace(/\/+$/, '')
 }
 
+function buildElevenLabsVoiceSettings(route: TtsRoute): Record<string, unknown> {
+  const isV3 = /v3/i.test(route.modelId)
+  const rawStability = asNumber(route.params.stability, isV3 ? 0.5 : 0.4)
+  // Eleven v3 官方采用三档离散 stability (0.0 Creative / 0.5 Natural / 1.0 Robust)，任意小数需吸附防 400
+  const stability = isV3
+    ? rawStability < 0.25
+      ? 0.0
+      : rawStability > 0.75
+        ? 1.0
+        : 0.5
+    : Math.max(0, Math.min(1, rawStability))
+  const speed = asNumber(route.params.rate, 1)
+  return {
+    stability,
+    similarity_boost: Math.max(0, Math.min(1, asNumber(route.params.similarity_boost, 0.8))),
+    style: Math.max(0, Math.min(1, asNumber(route.params.style, 0))),
+    use_speaker_boost: String(route.params.use_speaker_boost ?? 'true') !== 'false',
+    ...(speed !== 1 ? { speed } : {})
+  }
+}
+
 /** ElevenLabs /v1/text-to-speech/{voice}/stream?output_format=pcm_24000 真流式合成 */
 export async function* synthesizeElevenLabsStreamAdapter(
   text: string,
   route: TtsRoute,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  context?: { prevText?: string; nextText?: string }
 ): AsyncGenerator<{ pcm: Buffer; sampleRate: number }> {
   const apiKey = String(route.connection.params.apiKey ?? '').trim()
   if (!apiKey) throw new Error('ElevenLabs 接入缺 API Key：到设置 → 语音合成填 API Key')
   const base = elevenLabsBaseUrl(route.connection.params)
   const sampleRate = 24000
   const url = `${base}/v1/text-to-speech/${encodeURIComponent(route.voice)}/stream?output_format=pcm_24000`
+  const body: Record<string, unknown> = {
+    text,
+    model_id: route.modelId,
+    voice_settings: buildElevenLabsVoiceSettings(route)
+  }
+  if (context?.prevText?.trim()) body.previous_text = context.prevText.trim()
+  if (context?.nextText?.trim()) body.next_text = context.nextText.trim()
   const res = await fetch(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'xi-api-key': apiKey
     },
-    body: JSON.stringify({
-      text,
-      model_id: route.modelId,
-      voice_settings: {
-        stability: asNumber(route.params.stability, 0.5),
-        similarity_boost: asNumber(route.params.similarity_boost, 0.75),
-        style: asNumber(route.params.style, 0),
-        speed: asNumber(route.params.rate, 1)
-      }
-    }),
+    body: JSON.stringify(body),
     signal: combinedSignal(signal)
   })
   if (!res.ok) {
@@ -746,12 +789,7 @@ export async function synthesizeElevenLabsAdapter(
   const body: Record<string, unknown> = {
     text,
     model_id: route.modelId,
-    voice_settings: {
-      stability: asNumber(route.params.stability, 0.5),
-      similarity_boost: asNumber(route.params.similarity_boost, 0.75),
-      style: asNumber(route.params.style, 0),
-      speed: asNumber(route.params.rate, 1)
-    }
+    voice_settings: buildElevenLabsVoiceSettings(route)
   }
   if (context?.prevText?.trim()) body.previous_text = context.prevText.trim()
   if (context?.nextText?.trim()) body.next_text = context.nextText.trim()

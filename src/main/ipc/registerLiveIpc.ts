@@ -1,6 +1,7 @@
-import { BrowserWindow, dialog, ipcMain } from 'electron'
+import { BrowserWindow, app, dialog, ipcMain } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { IPC } from '../../shared/ipc-channels'
+import { ensureAmbiencePresetFile, type AmbiencePresetId } from '../audio/ambiencePresets'
 import { describeDraftParams } from '../../shared/draftParams'
 import type {
   DirectorScope,
@@ -239,6 +240,32 @@ export function registerLiveIpc(deps: LiveIpcDeps): void {
     pipeline.stopAll()
     return { ok: true }
   })
+  ipcMain.handle(
+    IPC.audioSetBgm,
+    async (
+      _e,
+      input: {
+        action: 'start' | 'stop' | 'volume'
+        presetId?: AmbiencePresetId
+        filePath?: string
+        volume?: number
+      }
+    ) => {
+      const action = input?.action
+      if (action === 'stop') return pipeline.setBgm('stop')
+      if (action === 'volume') return pipeline.setBgm('volume', undefined, Number(input?.volume ?? 0.25))
+      let targetPath = String(input?.filePath ?? '').trim()
+      if (!targetPath && input?.presetId) {
+        const validPresets: readonly AmbiencePresetId[] = ['showroom', 'commerce_groove', 'warm_studio']
+        if (!validPresets.includes(input.presetId)) {
+          return { ok: false, error: '未知的氛围声床预设' }
+        }
+        targetPath = ensureAmbiencePresetFile(app.getPath('userData'), input.presetId)
+      }
+      if (!targetPath) return { ok: false, error: '请选择环境声床预设或本地音频文件' }
+      return pipeline.setBgm('start', targetPath, typeof input?.volume === 'number' ? input.volume : 0.25)
+    }
+  )
   ipcMain.handle(IPC.audioPlayFile, async (_e, filePath: string, itemId?: string) => {
     const path = String(filePath ?? '')
     if (!path) return { ok: false, error: '没有音频文件路径' }

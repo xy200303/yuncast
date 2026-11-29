@@ -47,7 +47,7 @@ function serializeSegments(segments: SpeechSegment[]): string {
       if (seg.kind === 'text') return seg.text
       if (seg.kind === 'pause') return `<pause>${seg.ms}</pause>`
       if (seg.kind === 'fx') return `<fx>${seg.name}</fx>`
-      return `<cot text=${seg.style}>${seg.text}</cot>`
+      return `<cot text="${seg.style.replace(/"/g, '')}">${seg.text}</cot>`
     })
     .join('')
 }
@@ -221,7 +221,7 @@ export function ScriptBlock({
     let snippet = ''
     if (kind === 'pause') snippet = `<pause>${preset}</pause>`
     else if (kind === 'fx') snippet = `<fx>${preset}</fx>`
-    else snippet = `<cot text=${preset}>${selectedStr || '重点句'}</cot>`
+    else snippet = `<cot text="${preset.replace(/"/g, '')}">${selectedStr || '重点句'}</cot>`
     const next = draftText.slice(0, start) + snippet + draftText.slice(end)
     setDraftText(next)
     requestAnimationFrame(() => {
@@ -424,11 +424,11 @@ export function ScriptBlock({
                 type="button"
                 onMouseDown={(e) => {
                   e.preventDefault()
-                  insertMarkup('cot', '压低声音')
+                  insertMarkup('cot', '贴近麦克风放慢加重、像掏心窝子讲实话')
                 }}
                 className="rounded-md border bg-background px-2 py-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
               >
-                🤫 压低声音
+                🎯 贴麦重点
               </button>
               <button
                 type="button"
@@ -449,6 +449,36 @@ export function ScriptBlock({
                 className="rounded-md border bg-background px-2 py-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 😊 轻笑
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  insertMarkup('fx', '叹气')
+                }}
+                className="rounded-md border bg-background px-2 py-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                😮‍💨 叹气
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  insertMarkup('fx', '犹豫')
+                }}
+                className="rounded-md border bg-background px-2 py-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                🤔 犹豫卡壳
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  insertMarkup('cot', '无奈吐槽又有点好笑的聊天口吻')
+                }}
+                className="rounded-md border bg-background px-2 py-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                💬 无奈吐槽
               </button>
               <div className="ml-auto flex items-center gap-1.5">
                 <Button

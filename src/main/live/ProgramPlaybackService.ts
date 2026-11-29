@@ -18,7 +18,9 @@ import type { SpeechPool } from './SpeechPool'
 import type { StorageService } from '../db/StorageService'
 import type { StreamService } from './stream/StreamService'
 import type { TtsService } from '../tts/TtsService'
+import type { MicroPhraseCache } from '../tts/MicroPhraseCache'
 import type { DraftUnitService } from '../project/DraftUnitService'
+import { computeEnergyArcRate } from '../audio/prosodyArc'
 import { resolveModelForDirector } from '../providers/llmModel'
 import { friendlyError } from '../system/errorTranslate'
 import { getLlmProvider } from '../providers/registry'
@@ -52,6 +54,9 @@ export class ProgramPlaybackService {
     ): string
     end(reason: 'crash'): void
   } | null = null
+
+  /** 零延迟微短语反应/回扣/附和缓存：开播成功后后台低优先级静默预热 */
+  microPhrases: MicroPhraseCache | null = null
 
   constructor(
     private readonly storage: StorageService,
@@ -101,27 +106,56 @@ export class ProgramPlaybackService {
       createdAt: Date.now()
     }
     this.storage.sessionConfigSave(config)
-    // 更换本场默认音色时，清理旧稿件上被写死的旧默认音色或失败音色，让它们跟随新选的本场默认音色
-    if (voiceId) {
-      const prevVoice = (prev?.voiceId ?? '').trim()
-      const units = this.storage.draftUnitList(input.programId)
-      for (const unit of units) {
-        const unitVoice = (unit.voiceId ?? '').trim()
-        const staleDefault = prevVoice && unitVoice === prevVoice && prevVoice !== voiceId
-        const failedWithOldVoice = unit.status === 'failed' && unitVoice && unitVoice !== voiceId
-        if (staleDefault || failedWithOldVoice) {
-          this.storage.draftUnitSave({
-            ...unit,
-            voiceId: '',
-            status: unit.status === 'failed' ? 'pending' : unit.status,
-            error: unit.status === 'failed' ? undefined : unit.error
-          })
+    // 切换音色、角色配音表、全局语气指令、TTS 高级参数或发音词典时，自动作废与新配置不匹配的旧音频，
+    // 彻底杜绝「界面已换成新模型名字、点播放出来的还是旧模型旧稿声音」的状态错乱
+    const prevVoice = (prev?.voiceId ?? '').trim()
+    const globalSynthChanged =
+      prev !== null &&
+      ((prev.instruction ?? '').trim() !== (config.instruction ?? '').trim() ||
+        JSON.stringify(prev.ttsParams ?? {}) !== JSON.stringify(config.ttsParams ?? {}) ||
+        JSON.stringify(prev.pronunciationDict ?? {}) !== JSON.stringify(config.pronunciationDict ?? {}))
+
+    const units = this.storage.draftUnitList(input.programId)
+    let draftsMutated = false
+    for (const unit of units) {
+      const unitVoice = (unit.voiceId ?? '').trim()
+      const staleDefault = Boolean(voiceId && prevVoice && unitVoice === prevVoice && prevVoice !== voiceId)
+      const failedWithOldVoice = Boolean(voiceId && unit.status === 'failed' && unitVoice && unitVoice !== voiceId)
+      const cleanedUnit: DraftUnit =
+        staleDefault || failedWithOldVoice ? { ...unit, voiceId: '' } : unit
+
+      const nextTargetVoice = resolveDraftVoice(cleanedUnit, config)
+      const prevSynthVoice = (unit.synthVoice ?? '').trim()
+      const voiceMismatch =
+        Boolean(unit.audioPath || unit.status === 'ready') &&
+        ((prevSynthVoice !== '' && prevSynthVoice !== nextTargetVoice) ||
+          (prevSynthVoice === '' && prevVoice !== '' && prevVoice !== nextTargetVoice))
+
+      if (staleDefault || failedWithOldVoice || globalSynthChanged || voiceMismatch) {
+        if (!draftsMutated) {
+          this.draftUnits.abortProgramSynthesis(input.programId)
         }
+        draftsMutated = true
+        this.storage.draftUnitSave({
+          ...cleanedUnit,
+          synthVoice: '',
+          audioPath: globalSynthChanged || voiceMismatch ? null : cleanedUnit.audioPath,
+          status:
+            globalSynthChanged || voiceMismatch || cleanedUnit.status === 'failed'
+              ? 'pending'
+              : cleanedUnit.status,
+          error:
+            globalSynthChanged || voiceMismatch || cleanedUnit.status === 'failed'
+              ? undefined
+              : cleanedUnit.error
+        })
       }
-      // 仅在直播态才重绑话术池里的失败条目；非直播态写稿/保存配置绝不触碰或唤醒播放队列
-      if (this.agent.status().live === true) {
-        this.pool.rebindFailedVoice(input.programId, voiceId)
-      }
+    }
+    if (draftsMutated) {
+      this.draftUnits.onDraftChanged?.(input.programId)
+    }
+    if (voiceId && this.agent.status().live === true) {
+      this.pool.rebindFailedVoice(input.programId, voiceId)
     }
     return { ok: true, config }
   }
@@ -373,9 +407,15 @@ export class ProgramPlaybackService {
       return { ok: false, error: `预检未通过：${blocked.map((item) => item.label).join('；')}` }
     }
 
+    const alreadyLive = this.agent.status().live === true
     let sessionBegan = false
     try {
       this.programs.setActiveProgram(program.id)
+      // 全新开播前先彻底清掉话术池里同节目或跨节目的历史残留条目，确保 100% 从当前最新底稿装载
+      if (!alreadyLive) {
+        const staleCount = this.pool.clearAll('开播前重置历史残留队列')
+        if (staleCount > 0) console.log(`[YunCast] 开播前重置残留池条目 ${staleCount} 条`)
+      }
       if (this.recorder) {
         const cfg = this.storage.getConfig()
         const directorModelDesc = cfg.director.modelConnectionId && cfg.director.model
@@ -408,6 +448,8 @@ export class ProgramPlaybackService {
       } catch (error) {
         warning = `导演没起来（${friendlyError(error)}）：存量的合成音频照播，补货/互动等它就位后恢复`
       }
+      // 后台静默预热本场主播与搭档音色的 0ms 微短语池（已命中缓存则 0 请求跳过）
+      void this.microPhrases?.warmProgramVoices(program.id).catch(() => undefined)
       return { ok: true, loaded, warning }
     } catch (error) {
       if (sessionBegan) {
@@ -465,7 +507,7 @@ export class ProgramPlaybackService {
           textZh: u.textZh?.trim() && u.textZh.trim() !== u.text.trim() ? u.textZh.trim() : undefined,
           voiceId: voice || undefined,
           delivery: u.delivery || undefined,
-          rate: u.rate,
+          rate: computeEnergyArcRate({ id: u.id, bitType: u.bitType, explicitRate: u.rate }),
           pitch: u.pitch,
           lane: 'normal',
           sourceKind: 'scene',

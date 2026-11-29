@@ -14,6 +14,7 @@ import {
 import type { StorageService } from '../db/StorageService'
 import type { TtsService } from '../tts/TtsService'
 import { toSpeechText } from '../tts/speechText'
+import { stripSpeechTags } from '../../shared/speechTags'
 import { friendlyError } from '../system/errorTranslate'
 
 /**
@@ -280,6 +281,51 @@ export class SpeechPool {
       changed = true
     }
     if (changed) this.refresh()
+  }
+
+  /**
+   * 直播进行中底稿被改写、删稿或切换了音色时，同步刷新话术池中尚未开播的同源条目（originDraftUnitId），
+   * 彻底杜绝「工作台已经改了字或换了模型，直播队列里还排着旧音频」的状态分裂。
+   */
+  syncWithDraftUnits(
+    programId: string,
+    unitsById: Map<string, { text: string; textZh?: string; voiceId: string; audioPath?: string | null; status: string }>
+  ): void {
+    const dict = programId ? this.storage.sessionConfigLatest(programId)?.pronunciationDict : undefined
+    let mutated = false
+    for (const item of this.storage.poolItemActive(programId)) {
+      if (!item.originDraftUnitId || item.status === 'playing') continue
+      const origin = unitsById.get(item.originDraftUnitId)
+      if (!origin) {
+        this.cancelSynth(item.id)
+        this.clearRetry(item.id)
+        this.storage.poolItemUpdate(item.id, { status: 'skipped', error: '原底稿已删除' })
+        mutated = true
+        continue
+      }
+      const textChanged = item.text !== origin.text
+      const voiceChanged = Boolean(origin.voiceId && item.voiceId !== origin.voiceId)
+      const audioInvalidated = origin.status !== 'ready' && Boolean(item.audioPath)
+      if (textChanged || voiceChanged || audioInvalidated) {
+        this.cancelSynth(item.id)
+        this.clearRetry(item.id)
+        this.haltedIds.delete(item.id)
+        const nextReadyAudio =
+          origin.status === 'ready' && origin.audioPath ? origin.audioPath : undefined
+        this.storage.poolItemUpdate(item.id, {
+          text: origin.text,
+          textZh: origin.textZh,
+          speechText: toSpeechText(origin.text, dict),
+          ...(origin.voiceId ? { voiceId: origin.voiceId } : {}),
+          audioPath: nextReadyAudio,
+          status: nextReadyAudio ? 'ready' : 'pending',
+          stream: false,
+          error: undefined
+        })
+        mutated = true
+      }
+    }
+    if (mutated) this.refresh()
   }
 
   /** 撤销未播条目 */
@@ -624,14 +670,33 @@ export class SpeechPool {
     this.storage.poolItemUpdate(item.id, { status: 'synthesizing' })
     this.broadcast(this.snapshot())
     try {
+      const activeProgramId = this.storage.getConfig().live.activeProgramId || undefined
+      const ordered = orderedForPlay(this.activeItems())
+      const idx = ordered.findIndex((q) => q.id === item.id)
+      const prevCandidate =
+        idx > 0
+          ? ordered[idx - 1]
+          : this.getRecentPlayed(1, activeProgramId)[0]
+      const nextCandidate = idx >= 0 && idx < ordered.length - 1 ? ordered[idx + 1] : undefined
+      const prevText = prevCandidate ? stripSpeechTags(prevCandidate.text).trim().slice(-100) : undefined
+      const nextText = nextCandidate ? stripSpeechTags(nextCandidate.text).trim().slice(0, 100) : undefined
+
       const audioPath = await this.tts.synthesize(
         item.id,
         item.speechText || textAtStart,
         item.voiceId || undefined,
         controller.signal,
-        { instruction: item.delivery, rate: item.rate, pitch: item.pitch, emotion: item.emotion, emotionScale: item.emotionScale },
+        {
+          instruction: item.delivery,
+          rate: item.rate,
+          pitch: item.pitch,
+          emotion: item.emotion,
+          emotionScale: item.emotionScale,
+          prevText,
+          nextText
+        },
         // 用量归属当前节目（用量看板按节目分摊）
-        this.storage.getConfig().live.activeProgramId || undefined
+        activeProgramId
       )
       if (controller.signal.aborted) return
       const current = this.storage.poolItemGet(item.id)

@@ -119,8 +119,10 @@ export async function inspectCloneSample(filePath: string): Promise<SampleInspec
   if (voicedSec < 5) {
     warnings.push(`有效人声仅 ${voicedSec.toFixed(1)}s，建议补录至 10~18 秒以保证还原度`)
   }
-  if (analyzedSec >= 6 && silenceRatio < 0.025 && (meanVolumeDb === null || meanVolumeDb > -26)) {
-    warnings.push('几乎检测不到句间气口，疑似带背景音乐或较强环境噪，纯人声干音复刻效果最好')
+  if (analyzedSec >= 6 && silenceRatio < 0.04 && (meanVolumeDb === null || meanVolumeDb > -28)) {
+    warnings.push(
+      '气口处底噪较高（疑似含直播间背景交谈声、混响或 BGM）：提交复刻时将自动开启人声频段聚焦降噪；若想达到最佳通透度，更推荐上传安静室内干音'
+    )
   }
   if (meanVolumeDb !== null && meanVolumeDb < -32) {
     warnings.push(`整体音量偏小（${meanVolumeDb.toFixed(0)} dB），建议靠近麦克风重录`)
@@ -227,9 +229,11 @@ export interface PreparedSample {
  * - 已经是 ≤26 秒的 mp3/wav/m4a：原样返回，零额外损耗。
  */
 export async function ensureCloneSample(filePath: string, outDir: string): Promise<PreparedSample> {
-  const duration = await probeSampleDuration(filePath)
+  const inspection = await inspectCloneSample(filePath).catch(() => null)
+  const duration = inspection?.ok ? inspection.durationSec : await probeSampleDuration(filePath)
   const needsTrim = duration !== null && duration > 26
-  if (isCloneReadyFormat(filePath) && !needsTrim) {
+  const hasBgNoise = Boolean(inspection?.warnings.some((w) => w.includes('底噪较高')))
+  if (isCloneReadyFormat(filePath) && !needsTrim && !hasBgNoise) {
     return { ok: true, path: filePath, converted: false }
   }
 
@@ -249,7 +253,7 @@ export async function ensureCloneSample(filePath: string, outDir: string): Promi
     filePath,
     '-vn',
     '-af',
-    'highpass=f=75',
+    'highpass=f=85,lowpass=f=13500,afftdn=nf=-22:tn=1',
     '-ac',
     '1',
     '-ar',

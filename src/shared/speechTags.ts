@@ -54,52 +54,46 @@ const FX_TABLE: Record<string, FxDialect> = {
   gasp: { bailian: 'gasp', minimax: '(gasps)', fish: '[gasp]', elevenlabs: '[gasps]', word: '嘶', style: '惊讶地倒吸一口气' },
   换气: { bailian: 'breath', minimax: '(breath)', fish: '[breath]', elevenlabs: '[exhales]', word: '', style: '轻轻换一口气' },
   吸气: { bailian: 'breath', minimax: '(breath)', fish: '[breath]', elevenlabs: '[inhales]', word: '', style: '轻轻吸一口气' },
+  呼气: { bailian: 'sighing', minimax: '(exhale)', fish: '[sigh]', elevenlabs: '[exhales]', word: '', style: '轻轻吐出一口气' },
   breath: { bailian: 'breath', minimax: '(breath)', fish: '[breath]', elevenlabs: '[exhales]', word: '', style: '轻轻换一口气' },
-  清嗓: { bailian: 'clears throat', minimax: '(clear-throat)', fish: '[clearing throat]', elevenlabs: '[clears throat]', word: '咳咳', style: '清清嗓子' },
-  'clear throat': { bailian: 'clears throat', minimax: '(clear-throat)', fish: '[clearing throat]', elevenlabs: '[clears throat]', word: '咳咳', style: '清清嗓子' },
-  咳嗽: { bailian: 'cough', minimax: '(coughs)', fish: '[cough]', elevenlabs: '[coughs]', word: '咳咳', style: '咳嗽两声' },
-  cough: { bailian: 'cough', minimax: '(coughs)', fish: '[cough]', elevenlabs: '[coughs]', word: '咳咳', style: '咳嗽两声' },
-  哼声: { bailian: 'snorts', minimax: '(snorts)', fish: '[snort]', elevenlabs: '[snorts]', word: '哼', style: '不屑地哼了一声' },
-  嗤笑: { bailian: 'snorts', minimax: '(snorts)', fish: '[snort]', elevenlabs: '[snorts]', word: '哼', style: '嗤笑一声' },
-  snort: { bailian: 'snorts', minimax: '(snorts)', fish: '[snort]', elevenlabs: '[snorts]', word: '哼', style: '不屑地哼了一声' },
-  犹豫: { bailian: '', minimax: '(emm)', fish: '[hesitates]', elevenlabs: '[hesitates]', word: '嗯', style: '略带思索地停顿' }
+  清嗓: { bailian: 'clears throat', minimax: '(clear-throat)', fish: '[clearing throat]', elevenlabs: '[clears throat]', word: '咳嗯', style: '轻轻清一下嗓子' },
+  'clear throat': { bailian: 'clears throat', minimax: '(clear-throat)', fish: '[clearing throat]', elevenlabs: '[clears throat]', word: '咳嗯', style: '轻轻清一下嗓子' },
+  咳嗽: { bailian: 'cough', minimax: '(coughs)', fish: '[cough]', elevenlabs: '[coughs]', word: '咳咳', style: '轻咳一声' },
+  cough: { bailian: 'cough', minimax: '(coughs)', fish: '[cough]', elevenlabs: '[coughs]', word: '咳咳', style: '轻咳一声' },
+  哼声: { bailian: 'snorts', minimax: '(snorts)', fish: '[snort]', elevenlabs: '[snorts]', word: '哼', style: '哭笑不得地轻哼一声' },
+  嗤笑: { bailian: 'snorts', minimax: '(snorts)', fish: '[snort]', elevenlabs: '[snorts]', word: '噗', style: '忍不住噗嗤轻笑一声' },
+  snort: { bailian: 'snorts', minimax: '(snorts)', fish: '[snort]', elevenlabs: '[snorts]', word: '哼', style: '轻哼一声' },
+  咂嘴: { bailian: '', minimax: '(lip-smacking)', fish: '[tsk]', elevenlabs: '[tutting]', word: '啧', style: '无奈地啧了一声' },
+  啧声: { bailian: '', minimax: '(lip-smacking)', fish: '[tsk]', elevenlabs: '[tutting]', word: '啧', style: '嫌弃又无奈地啧了一声' },
+  吸鼻子: { bailian: '', minimax: '(sniffs)', fish: '[sniffle]', elevenlabs: '[sniffs]', word: '', style: '轻轻吸了下鼻子' },
+  沉吟: { bailian: '', minimax: '(humming)', fish: '[hmm]', elevenlabs: '[hmms]', word: '嗯', style: '若有所思地轻哼沉吟' },
+  犹豫: { bailian: '', minimax: '(emm)', fish: '[hesitates]', elevenlabs: '[hesitates]', word: '呃', style: '边想边找词地停顿一下' }
 }
 
-const COT_STYLE_TO_BAILIAN: [RegExp, string][] = [
-  [/asmr/i, 'asmr'],
-  [/悄悄话|耳语|咬耳朵|压低声音|小声|悄声|whisper|hush|softly/i, 'whispers'],
-  [/深沉.*呐喊|呐喊/, 'deep and loud shouting'],
-  [/大喊|高喊|喊|吆喝|叫卖|shout|yell|scream/i, 'shouting'],
-  [/颤抖|发抖|哆嗦|打颤|trembl/i, 'trembling'],
-  [/哭|哽咽|啜泣|抽泣|含泪|落泪|cry|sobbing|tearful/i, 'crying'],
-  [/伤心|难过|悲伤|委屈|低落|沮丧|心碎|sad|sorrow|upset|heartbrok/i, 'sad'],
-  [/愤怒|生气|发火|恼火|气愤|怒吼|气呼呼|咬牙切齿|angry|furious|mad\b|rage/i, 'angry'],
-  [/兴奋|激动|热血|高亢|亢奋|热情|欢快|喜悦|excited|thrilled|energetic|enthusiastic/i, 'excited'],
-  [/惊叹|惊讶|吃惊|震惊|惊呆|不可思议|amazed|surprised|astonish/i, 'amazed'],
-  [/讽刺|阴阳怪气|挖苦|嘲讽|sarcas|sardonic/i, 'sarcastic'],
-  [/轻蔑|不屑|鄙视|蔑视|scorn|disdain|contempt/i, 'scornful'],
-  [/好奇|疑惑|疑问|纳闷|curious|wonder|puzzl/i, 'curious'],
-  [/阴森|德古拉|恐怖|吸血鬼|dracula|spooky|horror/i, 'like dracula'],
-  [/无聊|倦怠|没劲|乏味|bored|dull tone/i, 'bored'],
-  [/疲惫|疲倦|累了|困倦|没精神|tired|weary|exhausted/i, 'tired'],
-  [/恐慌|慌张|惊慌|紧张|慌乱|发慌|panic|nervous|anxious/i, 'panicked'],
-  [/调皮|俏皮|顽皮|淘气|坏笑|playful|mischievous|teasing/i, 'mischievously'],
-  [/共情|温柔|体贴|安慰|暖心|心疼|温情|gentle|warm|kind|empathetic|comforting/i, 'empathetic'],
-  [/不情愿|勉强|无奈|被迫|reluctant|unwilling/i, 'reluctantly'],
-  [/严肃|认真|郑重|正经|庄重|serious|solemn|earnest/i, 'serious']
-]
-
 const COT_STYLE_TO_ENGLISH_TAG: [RegExp, string][] = [
-  [/悄悄话|耳语|压低声音|小声|whisper|softly/i, 'whispering'],
+  [/asmr|耳语|\bwhisper/i, 'whispering'],
+  [/压低声音|小声|悄悄话|咬耳朵|放轻|温柔|体贴|共情|暖心|gentle|warm|softly/i, 'softly'],
   [/兴奋|激动|热情|欢快|喜悦|excited|enthusiastic/i, 'excited'],
   [/惊叹|惊讶|吃惊|震惊|amazed|surprised/i, 'surprised'],
-  [/温柔|体贴|共情|暖心|gentle|warm/i, 'softly'],
   [/伤心|难过|委屈|低落|sad/i, 'sad'],
   [/愤怒|生气|恼火|angry/i, 'angry'],
   [/调皮|俏皮|坏笑|playful|teasing/i, 'playfully'],
   [/好奇|疑惑|纳闷|curious/i, 'curious'],
   [/严肃|认真|郑重|serious/i, 'seriously']
 ]
+
+/**
+ * 中文四声调强依赖声带基频（F0 > 0）：一旦局部演法写「压低声音/悄悄话/咬耳朵/耳语」，
+ * 模型极易切入清音耳语态（F0=0Hz 湍流摩擦音），听感会瞬间坍塌成无声调起伏的沙哑机械音。
+ * 除非明确要求 ASMR，一律归一化为「有声带振动的贴麦近讲实声」。
+ */
+export function normalizeVoicedCotStyle(style: string): string {
+  const raw = style.replace(/"/g, '').trim()
+  if (!raw || /asmr/i.test(raw)) return raw
+  return raw
+    .replace(/压低声音(说悄悄话)?|压低声|说悄悄话|悄悄话|咬耳朵|气声耳语|耳语|小声耳语/g, '贴近麦克风放缓加重实声说')
+    .trim()
+}
 
 const MARKUP_RE =
   /<cot\s+text=(?:"([^"]*)"|'([^']*)'|([^\s>]+))\s*>|<\/cot\s*>|<fx>([\s\S]*?)<\/fx>|<pause>\s*(\d{1,5})\s*<\/pause>|<pause\s*\/?>/gi
@@ -194,13 +188,6 @@ function pushCot(segments: SpeechSegment[], style: string, text: string): void {
   if (rest.trim()) segments.push({ kind: 'cot', style, text: rest })
 }
 
-function bailianControlTag(style: string): string {
-  for (const [re, tag] of COT_STYLE_TO_BAILIAN) {
-    if (re.test(style)) return tag
-  }
-  return ''
-}
-
 function englishEmotionTag(style: string): string {
   for (const [re, tag] of COT_STYLE_TO_ENGLISH_TAG) {
     if (re.test(style)) return tag
@@ -254,14 +241,14 @@ export function compileSpeechMarkup(raw: string, target: SpeechCompileTarget): s
     if (seg.kind === 'cot') {
       lastWasPause = false
       if (target === 'volcano-cot') {
-        out.push(`<cot text=${seg.style}>${seg.text}</cot>`)
-      } else if (target === 'bailian-brackets') {
-        const tag = bailianControlTag(seg.style)
-        out.push(tag ? `[${tag}]${seg.text}` : seg.text)
-      } else if (target === 'fish' || target === 'elevenlabs-v3') {
+        const safeStyle = normalizeVoicedCotStyle(seg.style)
+        out.push(safeStyle ? `<cot text="${safeStyle}">${seg.text}</cot>` : seg.text)
+      } else if ((target === 'fish' || target === 'elevenlabs-v3') && !hasSpokenAfter) {
+        // 方括号情绪标签无闭合符 [/tag]，仅允许在段尾无后续正常句时挂载，杜绝污染后半段基频
         const tag = englishEmotionTag(seg.style)
         out.push(tag ? `[${tag}] ${seg.text}` : seg.text)
       } else {
+        // 百炼 Qwen-Audio 等无闭合方括号模型：绝不注入 [whispers]/[serious] 等未闭合全局状态标签（否则后半段声带停振变机械音），句级语气统一交由 instruction 控制
         out.push(seg.text)
       }
       continue
@@ -272,7 +259,7 @@ export function compileSpeechMarkup(raw: string, target: SpeechCompileTarget): s
     if (!fx) continue
     lastWasPause = false
     if (target === 'volcano-cot') {
-      if (fx.word) out.push(`<cot text=${fx.style}>${fx.word}</cot>`)
+      if (fx.word) out.push(`<cot text="${fx.style.replace(/"/g, '')}">${fx.word}</cot>`)
     } else if (target === 'bailian-brackets') {
       if (fx.bailian && fx.bailian !== 'breath') out.push(`[${fx.bailian}]`)
     } else if (target === 'minimax') {

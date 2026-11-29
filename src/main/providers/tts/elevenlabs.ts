@@ -7,36 +7,37 @@ import { TTS_PROVIDER_SHORT, type ParamSpec, type TtsModelSpec, type TtsProvider
  * - Eleven v3 支持 [laughing] / [whispering] 等音频演法标签（inlineTags: true）
  */
 
-const ELEVENLABS_PARAMS: ParamSpec[] = [
-  {
-    key: 'stability',
-    label: '稳定度 (Stability)',
-    type: 'number',
-    min: 0,
-    max: 1,
-    step: 0.05,
-    default: 0.5,
-    help: '0~1：越低情感起伏越大，越高越稳定克制'
-  },
+const ELEVENLABS_COMMON_TAIL: ParamSpec[] = [
   {
     key: 'similarity_boost',
-    label: '音色还原度',
+    label: '音色还原度 (Similarity)',
     type: 'number',
     min: 0,
     max: 1,
     step: 0.05,
-    default: 0.75,
-    help: '0~1：越接近 1 越贴合原声'
+    default: 0.8,
+    help: '克隆音色官方甜点 0.75~0.85（拉满 1.0 易放大参考录音底噪与金属伪影）'
   },
   {
     key: 'style',
-    label: '风格夸张度',
+    label: '风格夸张度 (Style)',
     type: 'number',
     min: 0,
     max: 1,
     step: 0.05,
     default: 0,
-    help: '0~1：默认 0 最自然，适当调高可增强播报张力'
+    help: '官方强烈建议保持 0：拉高会增加延迟并破坏长句稳定性，仅极平淡音色微调 0.05~0.12'
+  },
+  {
+    key: 'use_speaker_boost',
+    label: '声纹清晰增强 (Speaker Boost)',
+    type: 'select',
+    default: 'true',
+    options: [
+      { value: 'true', label: '开启（官方默认：增强声纹贴合与清晰度）' },
+      { value: 'false', label: '关闭（保留纯原始声码器输出）' }
+    ],
+    help: '官方默认开启：增强克隆音色贴合度与人声清晰度'
   },
   {
     key: 'rate',
@@ -46,7 +47,7 @@ const ELEVENLABS_PARAMS: ParamSpec[] = [
     max: 1.2,
     step: 0.05,
     default: 1,
-    help: '0.7~1.2，对应 voice_settings.speed'
+    help: '0.7~1.2，保持 1.0 原生节奏最自然'
   },
   {
     key: 'output_format',
@@ -59,6 +60,38 @@ const ELEVENLABS_PARAMS: ParamSpec[] = [
       { value: 'pcm_24000', label: 'PCM 24kHz' }
     ]
   }
+]
+
+/** Eleven v3 稳定度采用官方三档离散语义（Creative 0.0 / Natural 0.5 / Robust 1.0） */
+const ELEVENLABS_V3_PARAMS: ParamSpec[] = [
+  {
+    key: 'stability',
+    label: '表现档位 (v3 Stability)',
+    type: 'select',
+    default: '0.5',
+    options: [
+      { value: '0.5', label: '0.5 · Natural（自然均衡 · 直播/播客推荐）' },
+      { value: '0.0', label: '0.0 · Creative（高表现力 · 戏剧情绪起伏最大）' },
+      { value: '1.0', label: '1.0 · Robust（高稳定度 · 严肃播报）' }
+    ],
+    help: 'Eleven v3 按三档工作，日常口播选 0.5 Natural 配合 [laughs]/[whispers] 标签最稳'
+  },
+  ...ELEVENLABS_COMMON_TAIL
+]
+
+/** Eleven v2 / v2.5 连续稳定度：口播对谈甜点在 0.40（0.5+ 偏有声书念稿） */
+const ELEVENLABS_V2_PARAMS: ParamSpec[] = [
+  {
+    key: 'stability',
+    label: '稳定度 (Stability)',
+    type: 'number',
+    min: 0,
+    max: 1,
+    step: 0.05,
+    default: 0.4,
+    help: '口播/对谈黄金区间 0.35~0.45（设 >0.6 语气会变平直像念书；设 <0.25 易偶发飘忽）'
+  },
+  ...ELEVENLABS_COMMON_TAIL
 ]
 
 /** 常用官方内置音色（完整账号音色列表通过 GET /v1/voices 实时拉取） */
@@ -84,7 +117,7 @@ const models: TtsModelSpec[] = [
     streaming: true,
     inlineTags: true,
     cloneTarget: true,
-    params: ELEVENLABS_PARAMS,
+    params: ELEVENLABS_V3_PARAMS,
     voices: STARTER_VOICES
   },
   {
@@ -94,7 +127,7 @@ const models: TtsModelSpec[] = [
     kind: 'tts',
     streaming: true,
     cloneTarget: true,
-    params: ELEVENLABS_PARAMS,
+    params: ELEVENLABS_V2_PARAMS,
     voices: STARTER_VOICES
   },
   {
@@ -104,7 +137,7 @@ const models: TtsModelSpec[] = [
     kind: 'tts',
     streaming: true,
     cloneTarget: true,
-    params: ELEVENLABS_PARAMS,
+    params: ELEVENLABS_V2_PARAMS,
     voices: STARTER_VOICES
   },
   {
@@ -114,7 +147,7 @@ const models: TtsModelSpec[] = [
     kind: 'tts',
     streaming: true,
     cloneTarget: true,
-    params: ELEVENLABS_PARAMS,
+    params: ELEVENLABS_V2_PARAMS,
     voices: STARTER_VOICES
   }
 ]

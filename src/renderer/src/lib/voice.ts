@@ -101,10 +101,16 @@ export function voiceDisplayName(
 ): string {
   const id = voiceId.trim()
   if (!id) return ''
-  const clone = voices.find((voice) => voice.voiceType === id)
+  const clone = voices.find((voice) => voice.voiceType === id || voice.id === id)
   if (clone) return clone.name
   const manual = parseManualVoice(id)
-  if (manual) return `手动 ID · ${manual.voice.length > 12 ? `${manual.voice.slice(0, 12)}…` : manual.voice}`
+  if (manual) {
+    const innerClone = voices.find((voice) => voice.voiceType === manual.voice || voice.id === manual.voice)
+    if (innerClone) return innerClone.name
+    const remoteName = lookupRemoteVoiceName(manual.connectionId, manual.voice)
+    if (remoteName) return remoteName
+    return `手动 ID · ${manual.voice.length > 12 ? `${manual.voice.slice(0, 12)}…` : manual.voice}`
+  }
   return catalogVoiceName(flattenModelCatalog(manifests), id)
 }
 
@@ -184,7 +190,7 @@ export function voiceRouteSummary(
   if (!id) {
     return { voiceName: '', providerShort: '', broken: '还没选音色：到音色库选一个', modelSpec: null }
   }
-  const clone = voices.find((voice) => voice.voiceType === id)
+  const clone = voices.find((voice) => voice.voiceType === id || voice.id === id)
   if (clone) {
     const hint = cloneVoiceHint(clone, connections)
     return {
@@ -198,7 +204,8 @@ export function voiceRouteSummary(
   if (manual) {
     const connection = connections.find((item) => item.id === manual.connectionId)
     const short = manual.voice.length > 14 ? `${manual.voice.slice(0, 14)}…` : manual.voice
-    const remoteName = lookupRemoteVoiceName(manual.connectionId, manual.voice)
+    const innerClone = voices.find((voice) => voice.voiceType === manual.voice || voice.id === manual.voice)
+    const remoteName = innerClone?.name ?? lookupRemoteVoiceName(manual.connectionId, manual.voice)
     if (!connection) {
       return {
         voiceName: remoteName ?? `自定义 · ${short}`,

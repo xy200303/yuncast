@@ -485,7 +485,13 @@ export class VoiceService {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`
         },
-        body: JSON.stringify({ file_id: fileId, voice_id: voiceId }),
+        body: JSON.stringify({
+          file_id: fileId,
+          voice_id: voiceId,
+          model: input.model || 'speech-2.8-hd',
+          need_noise_reduction: false,
+          need_volume_normalization: true
+        }),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
       })
       const cloneData = (await cloneRes.json().catch(() => ({}))) as {
@@ -548,7 +554,8 @@ export class VoiceService {
       form.append('title', name)
       form.append('train_mode', 'fast')
       form.append('visibility', 'private')
-      form.append('enhance_audio_quality', 'true')
+      // 默认关闭强降噪滤镜（干净样本强开 UVR 增强会磨掉高频空气感产生电音味）
+      form.append('enhance_audio_quality', 'false')
       form.append('voices', new Blob([bytes], { type: 'audio/mpeg' }), 'sample.mp3')
 
       const res = await fetch(`${base}/model`, {

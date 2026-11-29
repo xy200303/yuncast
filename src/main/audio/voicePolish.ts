@@ -77,15 +77,20 @@ async function measureMeanVolumeDb(inPath: string, signal?: AbortSignal): Promis
   return Number.isFinite(val) ? val : null
 }
 
-/** 构造三档收音质感滤镜链（先温和增益对齐 → 再动态压缩 → 关闭自动升压的安全限幅，彻底杜绝炸麦削波） */
+/**
+ * 构造透明母带级收音滤镜链（严守现代神经大模型 TTS 调音铁律）：
+ * - 绝不一刀切 11.5kHz 低通（保留 12k~16kHz 真实人声空气感与唇齿细节）；
+ * - 绝不叠加单抽头固定延迟 aecho（避免 71Hz 金属梳状滤波罐头音）；
+ * - 仅做超低频去直流/隆隆声 + 7.2kHz 窄带微修刺耳齿音 + 静态线性响度对齐 + 1.5:1 轻柔胶合与 0.94 安全防削波。
+ */
 export function buildPolishFilter(profile: AcousticProfile, gainDb: number): string {
   const clampedGain = Math.max(-8, Math.min(6, Number(gainDb.toFixed(2))))
   const trimAndFade = [
-    'silenceremove=start_periods=1:start_threshold=-48dB:start_silence=0.03',
-    'afade=t=in:d=0.012',
+    'silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.035',
+    'afade=t=in:d=0.010',
     'areverse',
-    'silenceremove=start_periods=1:start_threshold=-48dB:start_silence=0.04',
-    'afade=t=in:d=0.018',
+    'silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.045',
+    'afade=t=in:d=0.016',
     'areverse'
   ]
 
@@ -95,31 +100,26 @@ export function buildPolishFilter(profile: AcousticProfile, gainDb: number): str
 
   if (profile === 'podcast') {
     return [
-      'highpass=f=75',
+      'highpass=f=65',
       ...trimAndFade,
-      // 轻度胸腔暖度 + 柔化克隆音色 6.8kHz 刺耳齿音
-      'equalizer=f=180:t=q:w=1.2:g=1.0',
-      'equalizer=f=6800:t=q:w=2.0:g=-1.8',
+      'equalizer=f=155:t=q:w=1.4:g=0.5',
+      'equalizer=f=7200:t=q:w=3.2:g=-1.0',
       ...(Math.abs(clampedGain) >= 0.3 ? [`volume=${clampedGain}dB`] : []),
-      'acompressor=threshold=-20dB:ratio=1.8:attack=18:release=140:makeup=1.0',
-      'alimiter=limit=0.90:level=disabled:attack=5:release=50'
+      'acompressor=threshold=-19dB:ratio=1.4:attack=25:release=160:makeup=1.0',
+      'alimiter=limit=0.94:level=disabled:attack=5:release=50'
     ].join(',')
   }
 
-  // live_mic（直播间现场麦 · 默认）：自然清晰不炸麦
+  // live_mic（透明高保真直播近讲麦 · 默认）：通透干净、不发闷、无梳状金属味
   return [
-    'highpass=f=85',
+    'highpass=f=70',
     ...trimAndFade,
-    // 胸腔暖度 + 中频人声亲和聚焦 + 柔和压低 6kHz+ 神经声码器电子毛刺
-    'equalizer=f=180:t=q:w=1.2:g=1.0',
-    'equalizer=f=1400:t=q:w=1.0:g=0.8',
-    'equalizer=f=6400:t=q:w=1.8:g=-2.4',
-    'lowpass=f=11500',
-    // 极轻 14ms 室内早反射，让干声拥有真实物理空间贴合度
-    'aecho=0.92:0.90:14:0.05',
+    'equalizer=f=165:t=q:w=1.4:g=0.6',
+    'equalizer=f=2800:t=q:w=1.2:g=0.4',
+    'equalizer=f=7200:t=q:w=3.2:g=-1.2',
     ...(Math.abs(clampedGain) >= 0.3 ? [`volume=${clampedGain}dB`] : []),
-    'acompressor=threshold=-18dB:ratio=2.0:attack=15:release=120:makeup=1.0',
-    'alimiter=limit=0.90:level=disabled:attack=5:release=50'
+    'acompressor=threshold=-17dB:ratio=1.5:attack=22:release=150:makeup=1.0',
+    'alimiter=limit=0.94:level=disabled:attack=5:release=50'
   ].join(',')
 }
 

@@ -19,6 +19,7 @@ import type { TtsService } from '../tts/TtsService'
 import type { PromptTemplateService } from '../agent/PromptTemplateService'
 import type { AudioPipeline } from '../audio/AudioPipeline'
 import type { UpdateService } from '../system/UpdateService'
+import type { RecordingService } from '../system/RecordingService'
 import type { McpService } from '../agent/McpService'
 import { fetchConnectionModels, listProviderModels, testModelConnection } from '../providers/llmModel'
 import { friendlyError } from '../system/errorTranslate'
@@ -37,13 +38,14 @@ export interface CoreIpcDeps {
   prompts: PromptTemplateService
   pipeline: AudioPipeline
   updater: UpdateService
+  screenRecorder: RecordingService
   mcp: McpService
   onMcpApplied: (sig: string) => void
 }
 
 /** 系统、配置、模型/TTS 接入、提示词手册、更新与 MCP IPC */
 export function registerCoreIpc(deps: CoreIpcDeps): void {
-  const { storage, tts, prompts, pipeline, updater, mcp } = deps
+  const { storage, tts, prompts, pipeline, updater, screenRecorder, mcp } = deps
 
   ipcMain.handle(IPC.appInfo, (): AppInfo => ({
     name: BRAND_DISPLAY,
@@ -361,4 +363,15 @@ export function registerCoreIpc(deps: CoreIpcDeps): void {
     IPC.mcpState,
     (): McpRuntime => mcp.state() ?? { running: false, port: storage.getConfig().mcp.port, clients: 0 }
   )
+
+  // ---------- 应用窗口录屏与截图 ----------
+  ipcMain.handle(IPC.recordStart, (_e, name?: string, showCursor?: boolean) => screenRecorder.start(name, showCursor))
+  ipcMain.handle(IPC.recordStop, () => screenRecorder.stop())
+  ipcMain.handle(IPC.recordState, () => screenRecorder.state())
+  ipcMain.handle(IPC.recordScreenshot, (_e, name?: string) => screenRecorder.captureScreenshot(name))
+  ipcMain.handle(IPC.recordOpenDir, (_e, targetFile?: string) => screenRecorder.openDir(targetFile))
+  ipcMain.handle(IPC.recordChunk, (_e, base64: string) => screenRecorder.appendChunk(String(base64 ?? '')))
+  ipcMain.handle(IPC.recordReady, (_e, container?: string) => screenRecorder.notifyReady(container))
+  ipcMain.handle(IPC.recordFail, (_e, error: string) => screenRecorder.notifyFailed(String(error ?? '未知错误')))
+  ipcMain.handle(IPC.recordDone, () => screenRecorder.notifyDone())
 }

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, shell } from 'electron'
+import { app, BrowserWindow, desktopCapturer, Menu, shell } from 'electron'
 import dns from 'node:dns'
 import { appendFileSync, existsSync, mkdirSync, readlinkSync, rmSync, symlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -47,8 +47,10 @@ import { SpeechPool } from './live/SpeechPool'
 import { StorageService } from './db/StorageService'
 import { TempUploadService } from './tts/TempUpload'
 import { TriggerRuntime } from './live/TriggerRuntime'
+import { MicroPhraseCache } from './tts/MicroPhraseCache'
 import { TtsService } from './tts/TtsService'
 import { TtsStreamService } from './tts/TtsStreamService'
+import { RecordingService } from './system/RecordingService'
 import { UpdateService } from './system/UpdateService'
 import { VoiceService } from './tts/VoiceService'
 import { AudioPipeline } from './audio/AudioPipeline'
@@ -56,6 +58,7 @@ import { PlaybackLoop } from './audio/PlaybackLoop'
 import { StreamService } from './live/stream/StreamService'
 import { getFfmpegPath } from './live/stream/ffmpeg/bin'
 import { followAppTheme, paintAllWindows, titleBarOverlay, watchSystemChrome, windowBackground } from './window-chrome'
+import { resolveDraftVoice } from './project/programUnits'
 
 function crashNote(kind: string, detail: string): void {
   try {
@@ -127,6 +130,7 @@ let connector: ConnectorService | null = null
 let streamSvc: StreamService | null = null
 let pipeline: AudioPipeline | null = null
 let recorder: SessionRecorder | null = null
+let screenRecorder: RecordingService | null = null
 let playback: PlaybackLoop | null = null
 let coordinator: BroadcastCoordinator | null = null
 let mcp: McpService | null = null
@@ -211,6 +215,30 @@ function createWindow(storage: StorageService): void {
     }
   })
   mainWindow = win
+
+  win.webContents.session.setDisplayMediaRequestHandler((_request, callback) => {
+    if (!screenRecorder?.isArmed) {
+      callback({})
+      return
+    }
+    desktopCapturer
+      .getSources({ types: ['window'] })
+      .then((sources) => {
+        const mediaId = win.isDestroyed() ? '' : win.getMediaSourceId()
+        const title = win.isDestroyed() ? '' : win.getTitle()
+        const self =
+          (mediaId ? sources.find((s) => s.id === mediaId) : undefined) ??
+          sources.find((s) => s.name === title) ??
+          sources.find((s) => Boolean(title) && s.name.includes(title)) ??
+          sources[0]
+        if (!self) {
+          callback({})
+          return
+        }
+        callback({ video: self })
+      })
+      .catch(() => callback({}))
+  })
 
   win.webContents.on('render-process-gone', (_e, details) => crashNote('render-process-gone', JSON.stringify(details)))
   win.on('unresponsive', () => crashNote('unresponsive', ''))
@@ -327,15 +355,20 @@ if (!single) {
     pipeline = new AudioPipeline({
       feedStream: (pcmStereo48k) => streamSvc?.pushTtsPcm(pcmStereo48k),
       setStreamBgm: (action, filePath, volume) => streamSvc?.setBgm(action, filePath, volume) ?? Promise.resolve(),
-      sendPcm: (payload: AudioPcmPayload) => broadcastToWindows(IPC.audioPcm, payload),
+      sendPcm: (payload: AudioPcmPayload) => {
+        broadcastToWindows(IPC.audioPcm, payload)
+        screenRecorder?.pushAudio(payload.pcm)
+      },
       sendLevel: (payload: AudioLevelPayload) => broadcastToWindows(IPC.audioLevel, payload),
       sendEnd: (payload: AudioEndPayload) => broadcastToWindows(IPC.audioEnd, payload)
     })
     pipeline.setAcousticProfile(storage.getConfig().tts.acousticProfile)
     storage.onConfigChange((cfg) => pipeline?.setAcousticProfile(cfg.tts.acousticProfile))
 
+    const microPhrases = new MicroPhraseCache(storage, tts)
     const ttsStream = new TtsStreamService(tts, () => storage.getConfig().live.activeProgramId)
-    playback = new PlaybackLoop(pool, () => ttsStream, pipeline)
+    playback = new PlaybackLoop(pool, () => ttsStream, pipeline, microPhrases)
+    agent.microPhrases = microPhrases
 
     connector = new ConnectorService(storage, bus, (status: ConnectorStatus) =>
       broadcastToWindows(IPC.connectorStatusEvent, status)
@@ -355,6 +388,7 @@ if (!single) {
       tts
     )
     programPlayback.recorder = recorder
+    programPlayback.microPhrases = microPhrases
 
     coordinator = new BroadcastCoordinator({
       storage,
@@ -418,6 +452,19 @@ if (!single) {
       const program = storage.programList().find((p) => p.id === programId)
       const session = storage.sessionConfigLatest(programId)
       if (!program || !session || session.contentSource === 'infinite') return
+      const unitMap = new Map(
+        draftUnits.list(programId).map((u) => [
+          u.id,
+          {
+            text: u.text,
+            textZh: u.textZh,
+            voiceId: resolveDraftVoice(u, session),
+            audioPath: u.audioPath,
+            status: u.status
+          }
+        ])
+      )
+      pool?.syncWithDraftUnits(programId, unitMap)
       void programPlayback.kickSynthesis(program.id)
     }
 
@@ -453,6 +500,12 @@ if (!single) {
     exporter.onProgress = (progress) => broadcastToWindows(IPC.programExportEvent, progress)
     agent.getExporter = () => exporter
 
+    screenRecorder = new RecordingService()
+    screenRecorder.bindContents(() => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null))
+    screenRecorder.onStateChange = (state) => broadcastToWindows(IPC.recordStateEvent, state)
+    screenRecorder.onEvent = (type, payload) => bus.emit(type, payload, 'human')
+    agent.getRecorder = () => screenRecorder
+
     const eventHub = new EventHub(bus, storage)
     eventHub.start()
     mcp = new McpService({
@@ -471,6 +524,7 @@ if (!single) {
       eventHub,
       getConnector: () => connector,
       getTriggers: () => triggers,
+      getRecorder: () => screenRecorder,
       hooks: {
         launchProgram: (programId, allowPartial) => coordinator!.launch(programId, { allowPartial, source: 'human' }),
         setPaused: (paused) => coordinator!.setPaused(paused, 'manual'),
@@ -518,6 +572,7 @@ if (!single) {
       prompts,
       pipeline,
       updater,
+      screenRecorder,
       mcp,
       onMcpApplied: (sig) => {
         mcpApplied = sig

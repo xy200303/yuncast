@@ -7,7 +7,12 @@ import { getFfmpegPath } from '../live/stream/ffmpeg/bin'
  * 2. checkAudioQuality：本地检测 TTS 偶发抽风（鬼畜拖腔 < 2.1 字/秒、吞字爆快 > 8.2 字/秒、大段空白静音 > 62%）。
  */
 
-const breakpointCache = new Map<string, number[]>()
+export interface BreakpointAnalysis {
+  durationSec: number
+  breakpoints: number[]
+}
+
+const analysisCache = new Map<string, BreakpointAnalysis>()
 const MAX_CACHE_ENTRIES = 500
 
 function runFfmpegStderr(args: string[], timeoutMs = 8000): Promise<{ code: number; stderr: string }> {
@@ -39,11 +44,11 @@ function runFfmpegStderr(args: string[], timeoutMs = 8000): Promise<{ code: numb
 }
 
 /**
- * 探测音频中自然句间停顿的中点时间戳（单位：秒，按升序排列）。
- * 典型耗时 10~25ms，结果按文件路径缓存在内存。
+ * 同时探测音频总时长与句间自然换气停顿中点（单位：秒，结果按文件路径缓存在内存）。
+ * 供气口优雅让位、剩余时长判断（剩余 <1.3s 则顺口播完不硬切）与搭档轻附和定位共用。
  */
-export async function detectSilenceBreakpoints(filePath: string): Promise<number[]> {
-  const cached = breakpointCache.get(filePath)
+export async function analyzeSilenceBreakpoints(filePath: string): Promise<BreakpointAnalysis> {
+  const cached = analysisCache.get(filePath)
   if (cached) return cached
 
   const { code, stderr } = await runFfmpegStderr([
@@ -57,6 +62,12 @@ export async function detectSilenceBreakpoints(filePath: string): Promise<number
     'null',
     '-'
   ])
+
+  let durationSec = 0
+  const durMatch = stderr.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/)
+  if (durMatch) {
+    durationSec = Number(durMatch[1]) * 3600 + Number(durMatch[2]) * 60 + Number(durMatch[3])
+  }
 
   const points: number[] = []
   if (code === 0) {
@@ -73,19 +84,29 @@ export async function detectSilenceBreakpoints(filePath: string): Promise<number
         const dur = Number(endMatch[2])
         const start = lastStart ?? Math.max(0, end - dur)
         lastStart = null
-        // 忽略极靠开头（< 0.6s）的气口，取停顿中点作为平滑切入与续播锚点
+        // 忽略极靠开头（< 0.6s）或极靠结尾（距结束 < 0.45s）的气口，取停顿中点作为平滑切入锚点
         const mid = Number(((start + end) / 2).toFixed(3))
-        if (mid >= 0.6) points.push(mid)
+        if (mid >= 0.6 && (durationSec <= 0 || durationSec - mid >= 0.45)) points.push(mid)
       }
     }
   }
 
-  if (breakpointCache.size >= MAX_CACHE_ENTRIES) {
-    const firstKey = breakpointCache.keys().next().value
-    if (firstKey) breakpointCache.delete(firstKey)
+  const result: BreakpointAnalysis = { durationSec, breakpoints: points }
+  if (analysisCache.size >= MAX_CACHE_ENTRIES) {
+    const firstKey = analysisCache.keys().next().value
+    if (firstKey) analysisCache.delete(firstKey)
   }
-  breakpointCache.set(filePath, points)
-  return points
+  analysisCache.set(filePath, result)
+  return result
+}
+
+/**
+ * 探测音频中自然句间停顿的中点时间戳（单位：秒，按升序排列）。
+ * 典型耗时 10~25ms，结果按文件路径缓存在内存。
+ */
+export async function detectSilenceBreakpoints(filePath: string): Promise<number[]> {
+  const analysis = await analyzeSilenceBreakpoints(filePath)
+  return analysis.breakpoints
 }
 
 /** 在当前播放秒数之后，寻找给定前瞻窗口内最近的自然气口断点 */

@@ -203,10 +203,23 @@ export function StudioPage() {
         toast.error('保存配置失败', { description: saved.error })
         return null
       }
+      // 若切换了主讲音色、角色配音表或全局演法参数，停掉旧试听并重新拉取已自动失效重置的底稿状态
+      const synthConfigChanged =
+        (patch.voiceId !== undefined && patch.voiceId !== base.voiceId) ||
+        patch.speakerVoices !== undefined ||
+        (patch.instruction !== undefined && patch.instruction !== base.instruction) ||
+        patch.ttsParams !== undefined ||
+        patch.pronunciationDict !== undefined
+      if (synthConfigChanged) {
+        setContinuousPlay(false)
+        setPlayingId('')
+        audition.stop()
+        await loadDrafts(program.id)
+      }
       setSession(saved.config)
       return saved.config
     },
-    [program, session]
+    [program, session, loadDrafts]
   )
 
   const openMainRoleModal = () => setRoleModal({ mode: 'main' })
@@ -376,6 +389,18 @@ export function StudioPage() {
     }
   }
 
+  const stopAuditionIfPlaying = useCallback(
+    (unitId?: string) => {
+      if (!playingId) return
+      if (!unitId || playingId === unitId) {
+        setContinuousPlay(false)
+        setPlayingId('')
+        audition.stop()
+      }
+    },
+    [playingId]
+  )
+
   const synthesizeAll = async () => {
     if (!program || synthesizingAll) return
     if (!ttsOk) {
@@ -390,9 +415,15 @@ export function StudioPage() {
     }
     setSynthesizingAll(true)
     try {
+      stopAuditionIfPlaying()
+      const isForceResynth = stats.total > 0 && stats.ready === stats.total
+      if (isForceResynth) {
+        await window.api.draftUnit.clearAudio(program.id)
+        await loadDrafts(program.id)
+      }
       const res = await window.api.program.produceAudio(program.id)
       if (!res.ok) toast.error('批量配音失败', { description: res.error })
-      else toast.success('已开始批量配音')
+      else toast.success(isForceResynth ? '已清空旧音频并开始重新配音' : '已开始批量配音')
     } finally {
       setSynthesizingAll(false)
     }
@@ -423,6 +454,7 @@ export function StudioPage() {
     if (!program || clearingAll) return
     setClearingAll(true)
     try {
+      stopAuditionIfPlaying()
       const res = await window.api.draftUnit.clear(program.id)
       if (!res.ok) toast.error('清空失败', { description: res.error })
       else {
@@ -435,13 +467,34 @@ export function StudioPage() {
     }
   }
 
+  const resolveTargetVoiceId = useCallback(
+    (unit: DraftUnit): string => {
+      if (unit.voiceId?.trim()) return unit.voiceId.trim()
+      const sp = (unit.speaker ?? '').trim()
+      if (sp && session?.speakerVoices?.[sp]?.trim()) return session.speakerVoices[sp].trim()
+      return (session?.voiceId ?? '').trim()
+    },
+    [session?.speakerVoices, session?.voiceId]
+  )
+
+  const isUnitAudioValid = useCallback(
+    (unit: DraftUnit): boolean => {
+      if (unit.status !== 'ready' || !unit.audioPath) return false
+      const target = resolveTargetVoiceId(unit)
+      const synthed = (unit.synthVoice ?? '').trim()
+      if (synthed && target && synthed !== target) return false
+      return true
+    },
+    [resolveTargetVoiceId]
+  )
+
   const playUnitFrom = useCallback(
     (unit: DraftUnit, chain = false) => {
-      const audioPath = unit.audioPath
-      if (!audioPath) {
-        toast.info('这段还没配音，点左侧图标或下方「一键配音」即可生成')
+      if (!isUnitAudioValid(unit) || !unit.audioPath) {
+        toast.info('当前模型/文稿尚未生成对应音频，点左侧图标或下方「一键全部配音」即可生成')
         return
       }
+      const audioPath = unit.audioPath
       if (playingId === unit.id) {
         setContinuousPlay(false)
         setPlayingId('')
@@ -452,7 +505,7 @@ export function StudioPage() {
       setPlayingId(unit.id)
       audition.toggle({ key: `studio:${unit.id}`, title: auditionTitle(unit.text), audioPath })
     },
-    [playingId]
+    [playingId, isUnitAudioValid]
   )
 
   useEffect(() => {
@@ -464,24 +517,25 @@ export function StudioPage() {
           const idx = drafts.findIndex((d) => d.id === curId)
           const nextReady = drafts
             .slice(idx + 1)
-            .find((d) => Boolean(d.audioPath))
+            .find((d) => isUnitAudioValid(d))
           if (nextReady) playUnitFrom(nextReady, true)
           else setContinuousPlay(false)
         }
       }
     })
     return off
-  }, [playingId, drafts, playUnitFrom])
+  }, [playingId, drafts, playUnitFrom, isUnitAudioValid])
 
   const polishUnit = async (unit: DraftUnit, mode: 'oral' | 'casual' | 'concise' | 'pause') => {
     if (polishingId) return
     setPolishingId(unit.id)
     try {
+      stopAuditionIfPlaying(unit.id)
       const res = await window.api.draftUnit.polish(unit.id, mode)
       if (!res.ok) toast.error('润色失败', { description: res.error })
       else if (program) {
         await loadDrafts(program.id)
-        toast.success('已完成口语润色')
+        toast.success('已完成口语润色（旧配音已作废，可重新配音）')
       }
     } finally {
       setPolishingId('')
@@ -518,7 +572,7 @@ export function StudioPage() {
     let ready = 0
     for (const d of drafts) {
       chars += stripSpeechTags(d.text).trim().length
-      if (d.status === 'ready' && d.audioPath) {
+      if (isUnitAudioValid(d)) {
         ready++
       }
     }
@@ -529,7 +583,7 @@ export function StudioPage() {
       chars,
       durationLabel: `${Math.floor(sec / 60)} 分 ${sec % 60} 秒`
     }
-  }, [drafts])
+  }, [drafts, isUnitAudioValid])
 
   const voiceNameOf = useCallback(
     (vid?: string) => {
@@ -543,10 +597,11 @@ export function StudioPage() {
   const defaultVoiceName = voiceNameOf(session?.voiceId) || '未选声音'
 
   const resolveBlockVoiceLabel = (unit: DraftUnit): string => {
-    if (unit.voiceId?.trim()) return voiceNameOf(unit.voiceId)
-    const sp = (unit.speaker ?? '').trim()
-    if (sp && session?.speakerVoices?.[sp]) return voiceNameOf(session.speakerVoices[sp])
-    return defaultVoiceName
+    if (isUnitAudioValid(unit) && unit.synthVoice?.trim()) {
+      return voiceNameOf(unit.synthVoice)
+    }
+    const target = resolveTargetVoiceId(unit)
+    return target ? voiceNameOf(target) : defaultVoiceName
   }
 
   const documentGroups = useMemo(() => {
@@ -968,10 +1023,15 @@ export function StudioPage() {
                         </h2>
                       )}
                       <div className="space-y-0.5">
-                        {group.units.map((unit) => (
+                        {group.units.map((unit) => {
+                          const normalizedUnit =
+                            unit.status === 'ready' && !isUnitAudioValid(unit)
+                              ? { ...unit, status: 'pending' as const, audioPath: null }
+                              : unit
+                          return (
                           <ScriptBlock
                             key={unit.id}
-                            unit={unit}
+                            unit={normalizedUnit}
                             selected={selectedId === unit.id}
                             isPlaying={playingId === unit.id}
                             showRawMarkup={showRawMarkup}
@@ -983,6 +1043,7 @@ export function StudioPage() {
                             voiceLabel={resolveBlockVoiceLabel(unit)}
                             onSelect={() => setSelectedId(unit.id)}
                             onSaveText={async (text, nextZh) => {
+                              stopAuditionIfPlaying(unit.id)
                               const res = await window.api.draftUnit.save(
                                 {
                                   programId: unit.programId,
@@ -1007,6 +1068,7 @@ export function StudioPage() {
                               else if (program) await loadDrafts(program.id)
                             }}
                             onSplitPaste={async (paragraphs) => {
+                              stopAuditionIfPlaying(unit.id)
                               const [first, ...rest] = paragraphs
                               if (first) {
                                 await window.api.draftUnit.save(
@@ -1033,6 +1095,7 @@ export function StudioPage() {
                               else if (program) await loadDrafts(program.id)
                             }}
                             onChangeSpeaker={async (nextSpeaker) => {
+                              stopAuditionIfPlaying(unit.id)
                               const res = await window.api.draftUnit.save(
                                 {
                                   programId: unit.programId,
@@ -1058,6 +1121,7 @@ export function StudioPage() {
                             onPlayToggle={() => playUnitFrom(unit, false)}
                             onTune={() => setTuneUnit(unit)}
                             onSynthesize={async () => {
+                              stopAuditionIfPlaying(unit.id)
                               const res = await window.api.draftUnit.synthesize(unit.id)
                               if (!res.ok) toast.error('配音失败', { description: res.error })
                               else if (program) {
@@ -1068,6 +1132,7 @@ export function StudioPage() {
                             onPolish={(mode) => polishUnit(unit, mode)}
                             onRewrite={(instruction) => window.api.draftUnit.rewrite(unit.id, instruction)}
                             onDelete={async () => {
+                              stopAuditionIfPlaying(unit.id)
                               const res = await window.api.draftUnit.remove(unit.id)
                               if (!res.ok) toast.error('删除失败', { description: res.error })
                               else if (program) {
@@ -1080,7 +1145,8 @@ export function StudioPage() {
                               await updateSession({ pronunciationDict: nextDict })
                             }}
                           />
-                        ))}
+                          )
+                        })}
                       </div>
                     </div>
                   ))}

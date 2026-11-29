@@ -1,6 +1,7 @@
 import { Type } from 'typebox'
 import type { DraftUnitSource } from '../../../shared/types'
 import { resolveVoiceRef, voiceDisplayName } from '../../tts/voiceRef'
+import { formatOralityHint } from '../oralityLinter'
 import { defineTool, MARKUP_HINT, DRAFT_STATUS, activeProgramId, requireProgram, draftCapHit, draftStockLine, sceneTitleOf, currentSceneId, bitTypeMonotony, // resolveVoice 不再写入默认音色到单段草稿
   deliveryLanguageIssue, speakerRefIssue, languageMismatch, languageMismatchOf, askConfirm, type ToolCtx } from './types'
 
@@ -110,7 +111,12 @@ export const draftTools = [
             '桥段类型（hook/story/scene/math/compare/punchline/interact/cta/transition/closer/general；closer=收尾段，不进自动轮播）'
         })
       ),
-      delivery: Type.Optional(Type.String({ description: '表演指示，一句简短中文情绪（如「轻松聊家常」）；禁写放慢/加快语速或拖长音' })),
+      delivery: Type.Optional(
+        Type.String({
+          description:
+            '25~55 字具象声学导演讲戏描述（人物状态+距离感+情绪色彩+句内急缓起伏，如「像跟老友面对面吐槽早高峰烦心事，带点无奈又好笑的松弛感，开头轻叹慢入，痛点处加重语气」；严禁只写「轻松自然」四字空词）'
+        })
+      ),
       rate: Type.Optional(Type.Number({ description: '语速倍率（默认不传最稳；如需微调仅限 0.95~1.08，禁止轮次间大幅跳变）' })),
       pitch: Type.Optional(Type.Number({ description: '音调倍率（1.0 基准，0.9~1.1 保守），不传用默认' })),
       pauseAfterMs: Type.Optional(
@@ -166,7 +172,11 @@ export const draftTools = [
         sources: []
       })
       void ctx.draftUnits.kickSynthesis(programId)
-      return `已记进底稿（${sceneTitleOf(ctx, sceneId)}），后台合成完成后进入轮播；想现在就说请用 speak`
+      const oralityHint = formatOralityHint([params.text], lang)
+      return (
+        `已记进底稿（${sceneTitleOf(ctx, sceneId)}），后台合成完成后进入轮播；想现在就说请用 speak` +
+        (oralityHint ? `\n${oralityHint}` : '')
+      )
     }
   }),
 
@@ -178,8 +188,7 @@ export const draftTools = [
     expose: { agent: true, mcp: true },
     description:
       '批量写稿入库（直播前备稿主工具，一次 1~4 段；sceneId 从 scene_list 拿）。' +
-      '按形态自然控制长短：hook 开场钩 / interact 互动 / transition 过渡 60~140 字利落入戏；story 故事 / scene 场景化 / math 算账 / compare 对比 / punchline 包袱 / cta 转化 140~260 字讲透；closer 收尾不进自动轮播。' +
-      '写人话：短句断气、具体生活画面、禁用营销号套路句；delivery 写一句中文整体基调（不写语速快慢）。' +
+      '对标商业真人直播防衰减铁律：每段控制在 45~95 字（约 7~14 秒饱满口播句群，防止超长单段后半段 TTS 泄气变平），按「定心丸钩子 → 具象痛点/五感卖点 → 低门槛公屏/小风车指令」紧凑推进；closer 收尾不进自动轮播。' +
       '不自动合成：入库为待配音状态，用户审完统一配音。',
     parameters: Type.Object({
       sceneId: Type.String({ description: '写到哪个场景（scene_list 拿 id）' }),
@@ -192,11 +201,16 @@ export const draftTools = [
               description: '中文对照：外语节目必填；中文/自动节目可省略（自动沿用 text）'
             })
           ),
-          delivery: Type.Optional(Type.String({ description: '表演指示，一句简短中文情绪（如「轻松聊家常」）；禁写放慢/加快语速或拖长音' })),
-          rate: Type.Optional(Type.Number({ description: '语速倍率（默认不传最稳；如需微调仅限 0.95~1.08，禁止轮次间大幅跳变）' })),
+          delivery: Type.Optional(
+        Type.String({
+          description:
+            '20~45 字稳定声学状态描述（保持全场同一人设与语速连贯度，如「年轻干练的主播贴麦实声直给，语速轻快连贯有冲劲，核心卖点与结论处笃定加重」；严禁写「压低声音/悄悄话/耳语/慢悠悠放缓」）'
+        })
+      ),
+          rate: Type.Optional(Type.Number({ description: '语速倍率（快节奏直播带货/答疑推荐 1.05~1.12，常规口播不传跟随本场默认；禁止相邻段落忽快忽慢）' })),
           pitch: Type.Optional(Type.Number({ description: '音调倍率（1.0 基准，0.9~1.1 保守），不传用默认' })),
           pauseAfterMs: Type.Optional(
-            Type.Number({ description: '播完这段后的停顿毫秒（0~10000，默认连续播）。播放时调度，不进合成' })
+            Type.Number({ description: '播完这段后的额外停顿毫秒（常规连贯直播请勿填写，交由引擎自动按 160~220ms 紧凑换气；仅大换场可填 350~500）' })
           ),
           voice: Type.Optional(
             Type.String({ description: '这一段的音色：音色库里的名字或音色 id；不传 = 本场默认音色' })
@@ -267,9 +281,14 @@ export const draftTools = [
       // 不自动合成：写稿阶段量大，审阅后由「预合成全部」统一跑（draft_edit/draft_add 的单条急用才自动合成）
       const sceneCount = ctx.draftUnits.list(activeProgramId(ctx)!).filter((u) => u.sceneId === params.sceneId.trim()).length
       const monotony = bitTypeMonotony(params.items.map((item) => item.type))
+      const oralityHint = formatOralityHint(
+        params.items.map((item) => item.text),
+        lang
+      )
       return (
         `已入库 ${saved.length} 段到「${sceneTitleOf(ctx, params.sceneId.trim())}」（待合成；本场景现有 ${sceneCount} 段${draftStockLine(ctx)}）` +
-        (monotony ? `\n注意：${monotony}——一场戏全是同一种形态会很平，下批换类型（故事/算账/包袱/场景化穿插着来）` : '')
+        (monotony ? `\n注意：${monotony}——一场戏全是同一种形态会很平，下批换类型（故事/算账/包袱/场景化穿插着来）` : '') +
+        (oralityHint ? `\n${oralityHint}` : '')
       )
     }
   }),
@@ -326,7 +345,12 @@ export const draftTools = [
         existing.id
       )
       void ctx.draftUnits.kickSynthesis(programId)
-      return `已改：「${params.text.slice(0, 40)}${params.text.length > 40 ? '…' : ''}」。旧音频作废，后台重新合成中，好了之后轮播/装载就用新版`
+      const editLang = ctx.storage.sessionConfigLatest(programId)?.language ?? 'auto'
+      const oralityHint = formatOralityHint([params.text], editLang)
+      return (
+        `已改：「${params.text.slice(0, 40)}${params.text.length > 40 ? '…' : ''}」。旧音频作废，后台重新合成中，好了之后轮播/装载就用新版` +
+        (oralityHint ? `\n${oralityHint}` : '')
+      )
     }
   }),
 

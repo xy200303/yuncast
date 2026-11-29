@@ -43,6 +43,8 @@ import type {
   Program,
   ProgramOutline,
   ProgramScene,
+  RecordCmdPayload,
+  RecordingState,
   RemoteTtsVoicesResult,
   ProjectRecord,
   SessionConfig,
@@ -295,6 +297,13 @@ const api = {
     setMuted: (muted: boolean) => ipcRenderer.invoke(IPC.audioSetMuted, muted) as Promise<AudioCommandResult>,
     /** 停掉当前 AI 播报（跳过这条 / 紧急停止）：主进程掐断解码与排播，BGM 与推流不断 */
     stopAll: () => ipcRenderer.invoke(IPC.audioStopAll) as Promise<AudioCommandResult>,
+    /** 直播间背景声床 / BGM 控制（内置实景声床预设或本地音频文件，人声开口自动 -13dB 闪避） */
+    setBgm: (input: {
+      action: 'start' | 'stop' | 'volume'
+      presetId?: 'showroom' | 'commerce_groove' | 'warm_studio'
+      filePath?: string
+      volume?: number
+    }) => ipcRenderer.invoke(IPC.audioSetBgm, input) as Promise<AudioCommandResult>,
     /** 试听：主进程把指定音频文件播到监听通道（aux 槽，不打断主槽播报；dev 下渲染层读不了 file://，统一走这里）。
      *  itemId 可选（preview- 前缀）：试听模块自带 id，audio:end 按它精确收尾 */
     playFile: (filePath: string, itemId?: string) =>
@@ -633,6 +642,39 @@ const api = {
       ipcRenderer.on(IPC.mcpStateEvent, listener)
       return () => {
         ipcRenderer.removeListener(IPC.mcpStateEvent, listener)
+      }
+    }
+  },
+  /** 应用窗口录屏与截图（窗口采集 + 内录混音并轨） */
+  record: {
+    start: (name?: string, showCursor?: boolean) =>
+      ipcRenderer.invoke(IPC.recordStart, name, showCursor) as Promise<
+        { ok: true; file: string } | { ok: false; error: string }
+      >,
+    stop: () =>
+      ipcRenderer.invoke(IPC.recordStop) as Promise<{ ok: true; file: string } | { ok: false; error: string }>,
+    state: () => ipcRenderer.invoke(IPC.recordState) as Promise<RecordingState>,
+    screenshot: (name?: string) =>
+      ipcRenderer.invoke(IPC.recordScreenshot, name) as Promise<
+        { ok: true; file: string } | { ok: false; error: string }
+      >,
+    openDir: (targetFile?: string) => ipcRenderer.invoke(IPC.recordOpenDir, targetFile) as Promise<void>,
+    chunk: (base64: string) => ipcRenderer.invoke(IPC.recordChunk, base64) as Promise<boolean>,
+    ready: (container?: string) => ipcRenderer.invoke(IPC.recordReady, container) as Promise<void>,
+    fail: (error: string) => ipcRenderer.invoke(IPC.recordFail, error) as Promise<void>,
+    done: () => ipcRenderer.invoke(IPC.recordDone) as Promise<void>,
+    onCmd: (cb: (cmd: RecordCmdPayload) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, cmd: RecordCmdPayload) => cb(cmd)
+      ipcRenderer.on(IPC.recordCmdEvent, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.recordCmdEvent, listener)
+      }
+    },
+    onState: (cb: (state: RecordingState) => void) => {
+      const listener = (_e: Electron.IpcRendererEvent, state: RecordingState) => cb(state)
+      ipcRenderer.on(IPC.recordStateEvent, listener)
+      return () => {
+        ipcRenderer.removeListener(IPC.recordStateEvent, listener)
       }
     }
   }

@@ -1567,14 +1567,14 @@ export class StorageService {
   draftUnitSave(u: DraftUnit): void {
     this.db
       .prepare(
-        `INSERT INTO draft_units (id, program_id, scene_id, variant_idx, seq, text, bit_type, delivery, speaker, rate, pitch, pause_after_ms, voice_id, audio_path,
+        `INSERT INTO draft_units (id, program_id, scene_id, variant_idx, seq, text, bit_type, delivery, speaker, rate, pitch, pause_after_ms, voice_id, synth_voice, audio_path,
                                  status, error, source, sources, created_at, text_zh)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            scene_id = excluded.scene_id, variant_idx = excluded.variant_idx, seq = excluded.seq,
            text = excluded.text, bit_type = excluded.bit_type, delivery = excluded.delivery, speaker = excluded.speaker,
            rate = excluded.rate, pitch = excluded.pitch, pause_after_ms = excluded.pause_after_ms,
-           voice_id = excluded.voice_id, audio_path = excluded.audio_path,
+           voice_id = excluded.voice_id, synth_voice = excluded.synth_voice, audio_path = excluded.audio_path,
            status = excluded.status, error = excluded.error, source = excluded.source,
            sources = excluded.sources, text_zh = excluded.text_zh`
       )
@@ -1592,6 +1592,7 @@ export class StorageService {
         u.pitch ?? null,
         u.pauseAfterMs ?? null,
         u.voiceId,
+        u.synthVoice ?? '',
         u.audioPath ?? null,
         u.status,
         u.error ?? null,

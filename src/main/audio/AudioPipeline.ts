@@ -8,6 +8,7 @@ import type {
 } from '../../shared/types'
 import { getFfmpegPath } from '../live/stream/ffmpeg/bin'
 import { decodeToPcm } from '../live/stream/ffmpeg/mixer'
+import { RealtimeVoiceDsp, generateNaturalInhalePcm } from './realtimePolish'
 
 /**
  * 主进程音频管线：应用的**唯一音频权威**。
@@ -46,8 +47,14 @@ const ROOM_TONE_PODCAST_AMP = 18
 /** 电平显示放大（与旧渲染层口径一致，UI 电平条不跳变） */
 const LEVEL_DISPLAY_GAIN = 2.5
 
-/** 播放槽：main = 话术池播报（顺序取件）；aux = 试听/接入测试（不打断主播） */
-const SLOTS = ['main', 'aux'] as const
+/**
+ * 播放槽（四轨实时混音）：
+ * - main：主话术池播报轨
+ * - overlap：双人/多人对谈换人时的前一句尾音交叠轨（-90~-150ms 自然抢话叠音，独立声像柔收尾）
+ * - backchannel：搭档听众态极轻附和轨（「嗯对」「确实」等 -9dB 微回应，不打断主讲）
+ * - aux：UI 试听/接入测试轨（不打断主播）
+ */
+const SLOTS = ['main', 'overlap', 'backchannel', 'aux'] as const
 export type AudioSlot = (typeof SLOTS)[number]
 
 export interface PlayResult {
@@ -92,6 +99,15 @@ interface Session {
   filePath: string | null
   /** 立体声轻微声像偏移（-0.25~0.25；单人居中 0，多人对谈主讲/搭档微偏左右） */
   pan: number
+  /** 槽位独立线性增益（主讲 1.0，轻附和约 0.35） */
+  gain: number
+  /** 双人换人尾音交叠窗口毫秒（>0 时在解码收尾剩余 ≤ 该时长时自动移交 overlap 槽） */
+  tailOverlapMs: number
+  /** 平滑淡出剩余采样点数与总采样点数（用于气口让位防咔哒 & 句尾交叠柔收尾） */
+  fadeOutTotalSamples: number
+  fadeOutDoneSamples: number
+  /** 淡出收尾类型：stopped=让位打断，ok=句尾交叠自然结束 */
+  fadeOutMode: 'none' | 'stop' | 'complete'
   /** 待播 PCM（mono 48k s16le），按片取用 */
   queue: Buffer[]
   headOffset: number
@@ -116,12 +132,15 @@ interface Session {
 }
 
 interface Frame {
-  /** 本片 TTS 内容（两个槽相加后的 mono 48k） */
+  /** 本片 TTS 内容（各语音槽相加后的 mono 48k） */
   tts: Buffer
+  /** 本片 TTS 立体声混音（各语音槽按各自 pan 空间定位后的 stereo 48k，供推流声场分离） */
+  ttsStereo: Buffer
   /** 本片最终出声内容（TTS + BGM，含主音量与静音） */
   monitor: Buffer
   hasTts: boolean
   finished: Session[]
+  fadedToStop: Session[]
 }
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -223,10 +242,14 @@ export class AudioPipeline {
 
   private seq = 0
   private framesSinceLevel = 0
+  private lastTailHandedOffId = ''
   /** 累加器与各槽的临时缓冲（复用，避免每片都分配） */
   private mixScratch = Buffer.alloc(CHUNK_BYTES)
+  private stereoScratch = Buffer.alloc(CHUNK_BYTES * 2)
   private slotScratch: Record<AudioSlot, Buffer> = {
     main: Buffer.alloc(CHUNK_BYTES),
+    overlap: Buffer.alloc(CHUNK_BYTES),
+    backchannel: Buffer.alloc(CHUNK_BYTES),
     aux: Buffer.alloc(CHUNK_BYTES)
   }
   private monitorScratch = Buffer.alloc(CHUNK_BYTES)
@@ -235,21 +258,71 @@ export class AudioPipeline {
 
   // ---------- 播放入口 ----------
 
-  /** 播一个音频文件（ffmpeg 流式解码；支持 offsetSec 气口断点续播与 pan 轻微立体声像） */
+  /**
+   * 播一个音频文件（ffmpeg 流式解码）：
+   * - offsetSec：气口断点续播（自动附加 28ms 柔化淡入）
+   * - pan：轻微立体声像（双人对谈自动左右微分离）
+   * - gain：槽位独立增益（如轻附和轨 0.35）
+   * - preBreath：长句/换人起音前置 -30.5dBFS 自然微吸气，消除首字 0ms 硬蹦感
+   * - tailOverlapMs：双人换人时把句尾最后 110~150ms 移交 overlap 槽实现真交叠接话
+   */
   playFile(
     itemId: string,
     filePath: string,
-    opts: { slot?: AudioSlot; offsetSec?: number; pan?: number } = {}
+    opts: {
+      slot?: AudioSlot
+      offsetSec?: number
+      pan?: number
+      gain?: number
+      preBreath?: boolean
+      tailOverlapMs?: number
+    } = {}
   ): PlayRequest {
-    const session = this.createSession(itemId, opts.slot ?? 'main', opts.pan ?? 0)
+    const session = this.createSession(itemId, opts.slot ?? 'main', opts.pan ?? 0, opts.gain ?? 1)
     session.filePath = filePath
+    session.tailOverlapMs = Math.max(0, Math.min(220, Math.round(opts.tailOverlapMs ?? 0)))
     const offsetSec = Math.max(0, Number(opts.offsetSec) || 0)
     if (offsetSec > 0) {
       session.progressBytes = Math.floor(offsetSec * SAMPLE_RATE * BYTES_PER_SAMPLE)
+    } else if (opts.preBreath && this.acousticProfile !== 'raw') {
+      this.enqueue(session, generateNaturalInhalePcm())
     }
     this.spawnDecoder(session, filePath, offsetSec)
     this.startPump()
     return this.requestOf(session)
+  }
+
+  /** 动态开关当前主槽的双人句尾微交叠（PlaybackLoop 发现下一条是异角色接话时即时挂载） */
+  setMainTailOverlap(overlapMs: number): void {
+    const main = this.slots['main']
+    if (!main || main.stopped) return
+    main.tailOverlapMs = Math.max(0, Math.min(220, Math.round(overlapMs)))
+  }
+
+  /** 查询刚结束的主槽条目是否已通过 overlap 槽交叠收尾（若是，下一位说话人 0ms 无缝叠入） */
+  consumeTailHandoff(itemId: string): boolean {
+    if (this.lastTailHandedOffId === itemId) {
+      this.lastTailHandedOffId = ''
+      return true
+    }
+    return false
+  }
+
+  /**
+   * 气口优雅让位专用：对指定槽做 35ms 余弦微淡出后平滑让位，
+   * 渲染层不断游标（把淡出尾音自然播完不咔哒），同时向 PlaybackLoop 返回 stopped=true 触发断点重入队。
+   */
+  fadeOutSlot(slot: AudioSlot, durationMs = 35): void {
+    const session = this.slots[slot]
+    if (!session || session.stopped) return
+    if (session.emitted === 0 || session.queued === 0) {
+      this.settleSession(session, { ok: false, stopped: true }, false)
+      return
+    }
+    const samples = Math.max(240, Math.round(SAMPLE_RATE * (durationMs / 1000)))
+    session.fadeOutTotalSamples = samples
+    session.fadeOutDoneSamples = 0
+    session.fadeOutMode = 'stop'
   }
 
   /** 查询主槽当前精确播放进度（秒），供 PlaybackLoop 在自然气口处平滑打断与续播 */
@@ -285,8 +358,8 @@ export class AudioPipeline {
     const args = ['-hide_banner', '-loglevel', 'error']
     if (offsetSec > 0) args.push('-ss', offsetSec.toFixed(3))
     args.push('-i', filePath, '-vn')
-    // 断点续播加 20ms 柔和淡入，消灭跨气口切入时的波形咔哒声
-    if (offsetSec > 0) args.push('-af', 'afade=t=in:d=0.02')
+    // 断点续播加 28ms 柔和淡入，消灭跨气口切入时的波形咔哒声
+    if (offsetSec > 0) args.push('-af', 'afade=t=in:d=0.028')
     args.push('-f', 's16le', '-ar', '48000', '-ac', '1', '-')
     const proc = spawn(getFfmpegPath(), args, { stdio: ['ignore', 'pipe', 'pipe'] })
     session.decoder = proc
@@ -323,15 +396,26 @@ export class AudioPipeline {
     if (session) session.userPaused = Boolean(paused)
   }
 
-  /** 接一路流式 PCM（动态内容的实时合成），与文件播放共用同一条排播/混音链 */
-  beginStream(itemId: string, opts: { slot?: AudioSlot } = {}): PcmStreamHandle {
-    const session = this.createSession(itemId, opts.slot ?? 'main')
+  /**
+   * 接一路流式 PCM（动态内容的实时合成），与文件播放共用同一条排播/混音链：
+   * 默认经过 RealtimeVoiceDsp 实时频响/早反射/响度对齐精修，保证流式回弹幕与预合成底稿同一支麦质感。
+   */
+  beginStream(
+    itemId: string,
+    opts: { slot?: AudioSlot; pan?: number; gain?: number; polish?: boolean; preBreath?: boolean } = {}
+  ): PcmStreamHandle {
+    const session = this.createSession(itemId, opts.slot ?? 'main', opts.pan ?? 0, opts.gain ?? 1)
+    const dsp = opts.polish === false ? null : new RealtimeVoiceDsp(this.acousticProfile)
+    if (opts.preBreath && this.acousticProfile !== 'raw') {
+      this.enqueue(session, generateNaturalInhalePcm())
+    }
     this.startPump()
     return {
       ...this.requestOf(session),
       push: (pcm: Buffer, sampleRate: number) => {
         if (pcm.length === 0) return
-        this.enqueue(session, resampleTo48k(pcm, sampleRate))
+        const resampled = resampleTo48k(pcm, sampleRate)
+        this.enqueue(session, dsp ? dsp.process(resampled) : resampled)
       },
       end: () => this.endSession(session),
       fail: (error: string) => this.failSession(session, error)
@@ -407,7 +491,7 @@ export class AudioPipeline {
 
   // ---------- 会话管理 ----------
 
-  private createSession(itemId: string, slot: AudioSlot, pan = 0): Session {
+  private createSession(itemId: string, slot: AudioSlot, pan = 0, gain = 1): Session {
     const previous = this.slots[slot]
     // 同一槽同时只播一条：新的来了先把旧的按"被打断"收尾（调用方按 stopped 处理）
     if (previous) this.settleSession(previous, { ok: false, stopped: true })
@@ -417,7 +501,12 @@ export class AudioPipeline {
       itemId,
       slot,
       filePath: null,
-      pan,
+      pan: Math.max(-0.3, Math.min(0.3, pan)),
+      gain: Math.max(0, Math.min(1.5, gain)),
+      tailOverlapMs: 0,
+      fadeOutTotalSamples: 0,
+      fadeOutDoneSamples: 0,
+      fadeOutMode: 'none',
       queue: [],
       headOffset: 0,
       queued: 0,
@@ -490,7 +579,7 @@ export class AudioPipeline {
     this.settleSession(session, { ok: false, error })
   }
 
-  private settleSession(session: Session, result: PlayResult): void {
+  private settleSession(session: Session, result: PlayResult, rendererHardCut = Boolean(result.stopped)): void {
     if (session.stopped) return
     session.stopped = true
     if (session.decoder) {
@@ -506,8 +595,10 @@ export class AudioPipeline {
       session.startedSettled = true
       session.resolveStarted(result)
     }
-    // 渲染层据此收尾排播（stopped 就是立刻掐断，不把已排的队列放完）
-    this.sinks.sendEnd({ itemId: session.itemId, stopped: result.stopped })
+    // 仅主槽与试听槽通知渲染层收尾；内部混音轨（overlap/backchannel）不干扰 WebAudio 排播游标
+    if (session.slot === 'main' || session.slot === 'aux') {
+      this.sinks.sendEnd({ itemId: session.itemId, stopped: rendererHardCut ? true : undefined })
+    }
     session.resolveDone(result)
   }
 
@@ -583,11 +674,13 @@ export class AudioPipeline {
       this.seq += 1
       this.sinks.sendPcm({ pcm: Buffer.from(frame.monitor), sampleRate: SAMPLE_RATE, seq: this.seq })
     }
-    // 推流那一路：人声叠加轻微声像偏移 + 直播连续微底噪（停顿间隙也不掉进绝对真空）
+    // 推流那一路：保留四轨各自独立立体声像分离（主讲+搭档抢话/附和左右真实分布）+ 连续空间微底噪
     if (!this.muted && (frame.hasTts || ambienceActive)) {
-      const mainPan = this.slots['main']?.pan ?? 0
-      const streamMono = frame.hasTts ? frame.tts : this.roomToneBuf
-      this.sinks.feedStream(toStereo48k(streamMono, frame.hasTts ? mainPan : 0))
+      if (frame.hasTts) {
+        this.sinks.feedStream(Buffer.from(frame.ttsStereo))
+      } else {
+        this.sinks.feedStream(toStereo48k(this.roomToneBuf, 0))
+      }
     }
 
     this.framesSinceLevel += 1
@@ -600,18 +693,65 @@ export class AudioPipeline {
       })
     }
 
-    // 队列放完的会话收尾（audioEnd 在最后一片 PCM 之后发，渲染层据此收排播）
+    // 气口余弦微淡出完成的会话：平滑让位（不强行掐断渲染层缓冲，避免咔哒声）
+    for (const session of frame.fadedToStop) {
+      this.settleSession(session, { ok: false, stopped: true }, false)
+    }
+
+    // 队列自然放完的会话收尾（audioEnd 在最后一片 PCM 之后发，渲染层据此收排播）
     for (const session of frame.finished) {
       if (session.error) this.settleSession(session, { ok: false, error: session.error })
       else this.settleSession(session, { ok: true })
     }
   }
 
+  /** 把刚播到句尾衰减区的主槽剩余残片移交 overlap 槽（余弦柔收尾），让下一位说话人提前叠入 */
+  private promoteTailToOverlap(main: Session): void {
+    const overlapStarted = deferred<PlayResult>()
+    const overlapDone = deferred<PlayResult>()
+    const remainSamples = Math.max(1, Math.floor(main.queued / BYTES_PER_SAMPLE))
+    const tailSession: Session = {
+      itemId: `overlap-${main.itemId}`,
+      slot: 'overlap',
+      filePath: null,
+      pan: main.pan,
+      gain: main.gain * 0.92,
+      tailOverlapMs: 0,
+      fadeOutTotalSamples: remainSamples,
+      fadeOutDoneSamples: 0,
+      fadeOutMode: 'complete',
+      queue: main.queue,
+      headOffset: main.headOffset,
+      queued: main.queued,
+      progressBytes: 0,
+      ended: true,
+      error: null,
+      stopped: false,
+      decoder: null,
+      paused: false,
+      userPaused: false,
+      emitted: 1,
+      startedSettled: true,
+      resolveStarted: overlapStarted.resolve,
+      resolveDone: overlapDone.resolve,
+      started: overlapStarted.promise,
+      done: overlapDone.promise
+    }
+    this.slots['overlap'] = tailSession
+    this.lastTailHandedOffId = main.itemId
+    main.queue = []
+    main.headOffset = 0
+    main.queued = 0
+  }
+
   private buildFrame(): Frame {
     const mix = this.mixScratch
+    const stereo = this.stereoScratch
     mix.fill(0)
+    stereo.fill(0)
     let hasTts = false
     const finished: Session[] = []
+    const fadedToStop: Session[] = []
 
     for (const slot of SLOTS) {
       const session = this.slots[slot]
@@ -619,7 +759,7 @@ export class AudioPipeline {
       // aux 用户级暂停（试听条）：不消费 aux 队列，主槽照常；队列积压由解码背压兜住
       if (slot === 'aux' && session.userPaused) continue
       // 解码中凑满一整片再消费，避免 Windows 管道 4096 字节半片尾部填零造成句中咔哒声
-      if (session.queued < CHUNK_BYTES && !session.ended) continue
+      if (session.queued < CHUNK_BYTES && !session.ended && session.fadeOutMode !== 'stop') continue
       const part = this.slotScratch[slot]
       part.fill(0)
       const n = this.takeInto(session, part)
@@ -632,15 +772,64 @@ export class AudioPipeline {
           session.startedSettled = true
           session.resolveStarted({ ok: true })
         }
-        for (let i = 0; i + 1 < part.length; i += BYTES_PER_SAMPLE) {
-          const mixed = mix.readInt16LE(i) + part.readInt16LE(i)
-          mix.writeInt16LE(clamp16(mixed), i)
+
+        const p = session.pan
+        const leftPan = p > 0 ? 1 - p * 0.65 : 1
+        const rightPan = p < 0 ? 1 + p * 0.65 : 1
+        const validBytes = Math.min(part.length, n + (n % BYTES_PER_SAMPLE === 0 ? 0 : -1))
+
+        for (let i = 0; i + 1 < validBytes; i += BYTES_PER_SAMPLE) {
+          let fadeGain = 1
+          if (session.fadeOutTotalSamples > 0) {
+            if (session.fadeOutDoneSamples >= session.fadeOutTotalSamples) {
+              fadeGain = 0
+            } else {
+              // 余弦半波淡出包络：比线性淡出更顺耳，零高频谐波咔哒
+              fadeGain = 0.5 * (1 + Math.cos((Math.PI * session.fadeOutDoneSamples) / session.fadeOutTotalSamples))
+              session.fadeOutDoneSamples += 1
+            }
+          }
+          const scaled = part.readInt16LE(i) * session.gain * fadeGain
+          const monoOut = clamp16(mix.readInt16LE(i) + scaled)
+          mix.writeInt16LE(monoOut, i)
+
+          const sIdx = i * 2
+          stereo.writeInt16LE(clamp16(stereo.readInt16LE(sIdx) + scaled * leftPan), sIdx)
+          stereo.writeInt16LE(clamp16(stereo.readInt16LE(sIdx + 2) + scaled * rightPan), sIdx + 2)
         }
       }
+
+      if (session.fadeOutMode === 'stop' && (n === 0 || session.fadeOutDoneSamples >= session.fadeOutTotalSamples)) {
+        fadedToStop.push(session)
+        continue
+      }
+
+      // 双人换人句尾交叠：主讲解码已完毕、剩余尾音进入 110~150ms 衰减区时，无缝移交 overlap 槽
+      if (
+        slot === 'main' &&
+        session.tailOverlapMs > 0 &&
+        session.ended &&
+        !session.error &&
+        session.queued > 0 &&
+        !this.slots['overlap']
+      ) {
+        const overlapBytes = Math.round(SAMPLE_RATE * BYTES_PER_SAMPLE * (session.tailOverlapMs / 1000))
+        if (session.queued <= overlapBytes) {
+          this.promoteTailToOverlap(session)
+        }
+      }
+
       if (session.ended && session.queued === 0) finished.push(session)
     }
 
-    return { tts: mix, monitor: this.buildMonitor(mix, hasTts), hasTts, finished }
+    return {
+      tts: mix,
+      ttsStereo: stereo,
+      monitor: this.buildMonitor(mix, hasTts),
+      hasTts,
+      finished,
+      fadedToStop
+    }
   }
 
   /** 本机监听这一片：TTS（含主音量/静音）+ BGM（含音量与 ducking 平滑） */

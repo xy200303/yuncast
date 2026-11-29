@@ -53,48 +53,61 @@ const QWEN_AUDIO_NOTE = '需业务空间 ID；支持自然语言语气指令与�
 const COSY_NOTE = '需业务空间 ID；支持声音复刻'
 const COSY_V35_NOTE = '需业务空间 ID；支持自由风格语气指令（instruction）与声音复刻，拟人度更高'
 
-const QWEN3_TTS_PARAMS: ParamSpec[] = [
+const QWEN3_LANGUAGE_PARAM: ParamSpec = {
+  key: 'language_type',
+  label: '语种',
+  type: 'select',
+  default: 'Auto',
+  options: [
+    { value: 'Auto', label: 'Auto（自动）' },
+    { value: 'Chinese', label: 'Chinese（中文）' },
+    { value: 'English', label: 'English' },
+    { value: 'Japanese', label: 'Japanese（日语）' },
+    { value: 'Korean', label: 'Korean（韩语）' },
+    { value: 'German', label: 'German（德语）' },
+    { value: 'French', label: 'French（法语）' },
+    { value: 'Russian', label: 'Russian（俄语）' },
+    { value: 'Italian', label: 'Italian（意大利语）' },
+    { value: 'Spanish', label: 'Spanish（西班牙语）' },
+    { value: 'Portuguese', label: 'Portuguese（葡萄牙语）' }
+  ]
+}
+
+const QWEN3_INSTRUCT_PARAMS: ParamSpec[] = [
+  QWEN3_LANGUAGE_PARAM,
+  INSTRUCTION_PARAM,
   {
-    key: 'language_type',
-    label: '语种',
+    key: 'optimize_instructions',
+    label: '官方语义润色 (optimize_instructions)',
     type: 'select',
-    default: 'Auto',
+    default: 'true',
     options: [
-      { value: 'Auto', label: 'Auto（自动）' },
-      { value: 'Chinese', label: 'Chinese（中文）' },
-      { value: 'English', label: 'English' },
-      { value: 'Japanese', label: 'Japanese（日语）' },
-      { value: 'Korean', label: 'Korean（韩语）' },
-      { value: 'German', label: 'German（德语）' },
-      { value: 'French', label: 'French（法语）' },
-      { value: 'Russian', label: 'Russian（俄语）' },
-      { value: 'Italian', label: 'Italian（意大利语）' },
-      { value: 'Spanish', label: 'Spanish（西班牙语）' },
-      { value: 'Portuguese', label: 'Portuguese（葡萄牙语）' }
-    ]
-  },
-  INSTRUCTION_PARAM
+      { value: 'true', label: '开启（官方推荐：自动扩展声学演法）' },
+      { value: 'false', label: '关闭（严格按字面指令）' }
+    ],
+    help: '开启后百炼自动把简短演法扩展为声学级导演提示，情感与停顿自然度显著更好'
+  }
 ]
 
 const models: TtsModelSpec[] = [
   {
     id: 'qwen3-tts-instruct-flash',
     label: 'Qwen3-TTS Instruct Flash',
-    note: '无需业务空间 ID；指令控制增强版，支持自然语言细粒度语气/情感演法与 SSE 真流式',
+    note: '无需业务空间 ID；指令控制专属版（input.instructions + optimize_instructions），表现力最佳',
     kind: 'tts',
     streaming: true,
     instruction: true,
-    params: QWEN3_TTS_PARAMS,
+    params: QWEN3_INSTRUCT_PARAMS,
     voices: qwen3TtsFlashVoices
   },
   {
     id: 'qwen3-tts-flash',
     label: 'Qwen3-TTS Flash',
-    note: '无需业务空间 ID；低延迟多语种/方言语音合成，支持自然语言语气指令',
+    note: '无需业务空间 ID；轻量低延迟多语种基础版（不支持自然语言指令，需指令控制请选 Instruct 版）',
     kind: 'tts',
     streaming: true,
-    instruction: true,
-    params: QWEN3_TTS_PARAMS,
+    instruction: false,
+    params: [QWEN3_LANGUAGE_PARAM],
     voices: qwen3TtsFlashVoices
   },
   {
@@ -139,25 +152,25 @@ const models: TtsModelSpec[] = [
   {
     id: 'cosyvoice-v3-plus',
     label: 'CosyVoice V3 Plus',
-    note: COSY_NOTE,
+    note: '需业务空间 ID；支持高还原声音复刻（复刻音色支持自由 instruction 语气/方言控制）',
     kind: 'tts',
     needsWorkspace: true,
     streaming: true,
-    instruction: false,
+    instruction: true,
     cloneTarget: true,
-    params: maasParams(false),
+    params: maasParams(true),
     voices: cosyvoiceV3PlusVoices
   },
   {
     id: 'cosyvoice-v3-flash',
     label: 'CosyVoice V3 Flash',
-    note: COSY_NOTE,
+    note: '需业务空间 ID；低延迟声音复刻（复刻音色支持自由 instruction 语气/方言控制）',
     kind: 'tts',
     needsWorkspace: true,
     streaming: true,
-    instruction: false,
+    instruction: true,
     cloneTarget: true,
-    params: maasParams(false),
+    params: maasParams(true),
     voices: cosyvoiceV3FlashVoices
   },
   {

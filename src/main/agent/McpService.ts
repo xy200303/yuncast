@@ -35,6 +35,7 @@ import type { VoiceService } from '../tts/VoiceService'
 import type { ConnectorService } from '../live/ConnectorService'
 import type { TriggerRuntime } from '../live/TriggerRuntime'
 import type { EventHub } from '../live/EventHub'
+import type { RecordingService } from '../system/RecordingService'
 
 /** agent_chat 的等待者：订阅对话时间线，等本轮 final:true 的文本条目 */
 interface ChatWaiter {
@@ -71,6 +72,7 @@ export interface McpDeps {
   eventHub: EventHub
   getConnector?: () => ConnectorService | null
   getTriggers?: () => TriggerRuntime | null
+  getRecorder?: () => RecordingService | null
   hooks: McpHooks
   getSender: () => WebContents | null
 }
@@ -172,6 +174,7 @@ export class McpService {
       triggers: d.getTriggers?.() ?? null,
       stream: d.stream,
       exporter: d.exporter,
+      recorder: d.getRecorder?.() ?? null,
       launchProgram: (programId, allowPartial) => d.hooks.launchProgram(programId, allowPartial),
       setPaused: (paused) => d.hooks.setPaused(paused),
       skipCurrent: () => d.hooks.skipCurrent(),

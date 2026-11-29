@@ -7,6 +7,7 @@ import { draftTools, sessionTools, statsTools } from './draftTools'
 import { speechTools, agentTools, triggerTools, connectorTools, eventsTools } from './liveTools'
 import { knowledgeTools, voiceTools } from './assetTools'
 import { fsTools, webTools, shellTools } from './systemTools'
+import { recordTools } from './recordTools'
 
 /**
  * 内置导演的高频常驻核心工具：始终直挂上下文（零检索延迟、静态不变保 Prompt Cache）。
@@ -363,7 +364,8 @@ const ALL_TOOLS: ToolDef[] = [
   ...agentTools,
   ...eventsTools,
   ...fsTools,
-  ...shellTools
+  ...shellTools,
+  ...recordTools
 ]
 
 function toolsForAgent(): ToolDef[] {

@@ -114,7 +114,8 @@ export const IPC = {
   audioSetMasterVolume: 'audio:set-master-volume',
   /** 渲染层 → 主进程：紧急静音（AI 两路一起哑；麦克风人声不受影响） */
   audioSetMuted: 'audio:set-muted',
-  /** 渲染层 → 主进程：BGM（选文件 / 播放 / 停止 / 音量）；推流侧由混音器自己循环 */
+  /** 渲染层 → 主进程：BGM / 直播间场景声床（内置预设或本地文件 / 停止 / 音量）；推流侧由混音器同步循环 */
+  audioSetBgm: 'audio:set-bgm',
   /** 渲染层 → 主进程：停掉当前 AI 播报（跳过这条 / 紧急停止；BGM 与推流不断） */
   audioStopAll: 'audio:stop-all',
   /** 渲染层 → 主进程：aux 槽播放指定音频文件（试听用；dev 下渲染层读不了 file://，统一走主进程出声） */
@@ -280,5 +281,20 @@ export const IPC = {
   mcpSave: 'mcp:save',
   mcpState: 'mcp:state',
   /** main → renderer：MCP 服务运行状态（运行中/端口被占/会话数） */
-  mcpStateEvent: 'mcp:state-event'
+  mcpStateEvent: 'mcp:state-event',
+
+  // 应用窗口录屏与截图（窗口采集 + AudioPipeline 内录混音并轨）
+  recordStart: 'record:start',
+  recordStop: 'record:stop',
+  recordState: 'record:state',
+  recordScreenshot: 'record:screenshot',
+  recordOpenDir: 'record:open-dir',
+  recordChunk: 'record:chunk',
+  recordReady: 'record:ready',
+  recordFail: 'record:fail',
+  recordDone: 'record:done',
+  /** main → renderer：发起/停止采集指令 */
+  recordCmdEvent: 'record:cmd-event',
+  /** main → renderer：录制状态广播（顶部栏红点胶囊） */
+  recordStateEvent: 'record:state-event'
 } as const

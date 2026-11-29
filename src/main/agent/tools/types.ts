@@ -12,6 +12,7 @@ import type { VoiceService } from '../../tts/VoiceService'
 import type { TriggerRuntime } from '../../live/TriggerRuntime'
 import type { StreamService } from '../../live/stream/StreamService'
 import type { ExportService } from '../../project/ExportService'
+import type { RecordingService } from '../../system/RecordingService'
 import { stripSpeechTags } from '../../../shared/speechTags'
 import { isKnownVoiceRef, resolveVoiceRef } from '../../tts/voiceRef'
 
@@ -63,6 +64,7 @@ export interface ToolCtx {
   triggers: TriggerRuntime | null
   stream: StreamService | null
   exporter: ExportService | null
+  recorder?: RecordingService | null
 
   // ---------- 运行态回调（按侧接线，缺失时 handler 给指引） ----------
   /** 最近一条评论（speak lane=next 挂 replyTo 用） */
@@ -146,7 +148,7 @@ export function defineTool<P extends TSchema>(def: ToolDef<P>): ToolDef<P> {
  * 完整教学在 system prompt 的「局部演法」段（PromptTemplateService.markupSection）。
  */
 export const MARKUP_HINT =
-  '口语短句为主，演法标记按需克制使用：<pause>400</pause> 放在自然换气处；<cot text=情绪>关键句</cot> 仅在真正情绪转折（压低声音/反转/惊喜）时偶尔点缀，不要每段硬塞；<fx>轻笑</fx> 偶发气口；delivery 写一句中文整段基调。不支持的音色会自动剥掉标记'
+  '高密度真人口播流（严禁散文文艺腔、严禁连发三个「吧？对吧？是不是？」同构反问）：① 开口直奔直播间现场互动与核心干货，句句顺畅连贯往前推，严禁在句中乱塞 <pause> 挖出死寂空洞，严禁每段机械硬塞 <fx>轻笑</fx>/<fx>换气</fx>（整场每隔三四段在真正好笑/感慨处偶发点缀 1 个 <fx>轻笑</fx> 或 <fx>叹气</fx> 即可，快节奏直播答疑/带货保持 0 标签一气呵成最像真人！）；② 严禁在 <cot> 或 delivery 里写「压低声音/悄悄话/咬耳朵/耳语/放轻放缓」（中文一旦变耳语会丢四声调沦为沙哑机械音！想强调重点一律写「贴麦笃定加重实声说」）；③ delivery 保持全场声线与快慢基调统一（20~45 字干练口播状态描述，切忌一段快一段慢）'
 
 /**
  * 音色优先级：显式指定的主播名称/音色 id > 本场默认音色。

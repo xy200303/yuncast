@@ -35,6 +35,7 @@ import type { PromptTemplateService } from './PromptTemplateService'
 import type { KnowledgeService } from '../project/KnowledgeService'
 import type { ProgramService } from '../project/ProgramService'
 import type { DraftUnitService } from '../project/DraftUnitService'
+import type { MicroPhraseCache } from '../tts/MicroPhraseCache'
 import { buildAgentRagTools } from './tools/catalog'
 import { killRunningCommands } from './tools/systemTools'
 import type { ToolCtx } from './tools/types'
@@ -59,6 +60,7 @@ import type { VoiceService } from '../tts/VoiceService'
 import type { TriggerRuntime } from '../live/TriggerRuntime'
 import type { StreamService } from '../live/stream/StreamService'
 import type { ExportService } from '../project/ExportService'
+import type { RecordingService } from '../system/RecordingService'
 
 /**
  * 导演 Agent（单脑架构）：唯一话术生产者。恒定导演身份，从不开口——
@@ -198,6 +200,8 @@ export class AgentService {
   getStream: (() => StreamService | null) | null = null
   /** 节目音频导出（export_program 工具；ExportService 生于 Agent 之后，由 index.ts 接上） */
   getExporter: (() => ExportService | null) | null = null
+  /** 应用窗口录屏与截图（screen_record / screen_capture 工具；由 index.ts 接上） */
+  getRecorder: (() => RecordingService | null) | null = null
   /** 紧急停止总闸（emergency_stop 工具）：index.ts 接上——掐声音 + 停播放循环 + 停会话 */
   onEmergencyStop: (() => Promise<void>) | null = null
   /** 当前场次 id（场记；ProgramPlaybackService.launch 开播时写入）：下播复盘摘要挂到这场 */
@@ -699,9 +703,11 @@ export class AgentService {
    * 收件箱批次送达：窗口期间会话停了/下播了/已暂停就整批退回 new（requeue）——
    * 事件不丢，暂停恢复/会话起来后由 notifyIdle 或新事件补排；退回不主动排唤醒，暂停期间不会自旋叫醒。
    */
-  /** 上一次自动插播「评论反应垫词」的时间戳（45 秒冷却，防刷屏） */
+  /** 上一次自动插播「反应垫词」的时间戳（35 秒冷却，防刷屏） */
   private lastReactionFillerAt = 0
   private reactionFillerIdx = 0
+  /** 0ms 语义反应垫词与回扣缓存（index.ts 接线） */
+  microPhrases: MicroPhraseCache | null = null
 
   private static readonly REACTION_FILLERS = [
     '诶我看看评论区哈。',
@@ -710,19 +716,57 @@ export class AgentService {
     '诶刚好有朋友问到这个。'
   ]
 
-  /** 收到评论批次且当前空闲/快冷场时，插一条极短可缓存垫词盖掉 LLM 思考延迟 */
+  /**
+   * 收到直播间高优互动（提问弹幕/送礼/冷场进场）时：
+   * 1. 优先从本地已预热的 MicroPhraseCache 零延迟（0ms、0 API 调用）取出对应语义垫词（audioPath 直接就绪），
+   *    即使当前正在播长底稿也能在最近气口秒接话头（掩护后台 LLM 思考与流式首包耗时）；
+   * 2. 若尚未预热出缓存且池子完全空闲，则回退走常规短句插播。
+   */
   private maybeInsertReactionFiller(events: LiveInboxEvent[]): void {
+    const hasGift = events.some((e) => e.kind === 'gift')
+    const hasQuestion = events.some(
+      (e) => e.kind === 'comment' && /[?？吗呢怎啥哪几多价钱能会]/.test(e.content)
+    )
     const hasComment = events.some((e) => e.kind === 'comment')
-    if (!hasComment) return
+    const hasEnter = events.some((e) => e.kind === 'entrance')
+    if (!hasGift && !hasComment && !hasEnter) return
+
     const now = Date.now()
-    if (now - this.lastReactionFillerAt < 45_000) return
+    if (now - this.lastReactionFillerAt < 35_000) return
+
     const poolStatus = this.pool.getStatus()
-    // 队列里已有待播插播或正在正常播长内容时，不打扰节奏；只在接近空窗或空闲时秒接垫词
+    // 队列里已有待播插播时不叠床架屋
     if (poolStatus.byLane.next > 0 || poolStatus.byLane.interrupt > 0) return
-    if (poolStatus.playing && poolStatus.active > 0) return
+
     const programId = this.storage.getConfig().live.activeProgramId
     const voiceId = programId ? (this.storage.sessionConfigLatest(programId)?.voiceId ?? '').trim() : ''
     if (!voiceId) return
+
+    const isNearlyIdle = !(poolStatus.playing && poolStatus.active > 0)
+    // 正在播底稿时，只有「送礼」或「明确提问弹幕」且有本地 0ms 现成缓存才在气口秒接垫词
+    const kind = hasGift ? 'gift' : hasComment ? 'comment' : 'enter'
+    if (!isNearlyIdle && !hasGift && !hasQuestion) return
+
+    const cached = this.microPhrases?.pickReady(kind, voiceId, programId || undefined)
+    if (cached) {
+      this.lastReactionFillerAt = now
+      try {
+        this.pool.insertNext({
+          text: cached.text,
+          voiceId,
+          audioPath: cached.audioPath,
+          pauseAfterMs: 110,
+          sourceAgentId: 'anchor',
+          sourceKind: 'reply'
+        })
+      } catch {
+        // 垫词失败静默
+      }
+      return
+    }
+
+    // 兜底：尚未预热完成且当前完全空闲将冷场、又是评论时，发一条短句盖住思考延迟
+    if (!isNearlyIdle || !hasComment) return
     const phrase =
       AgentService.REACTION_FILLERS[this.reactionFillerIdx++ % AgentService.REACTION_FILLERS.length]
     this.lastReactionFillerAt = now
@@ -1463,6 +1507,7 @@ export class AgentService {
       triggers: this.getTriggers?.() ?? null,
       stream: this.getStream?.() ?? null,
       exporter: this.getExporter?.() ?? null,
+      recorder: this.getRecorder?.() ?? null,
       getLastComment: () => this.lastComment,
       onSceneChanged: () => this.notifySceneChanged(),
       onSceneAdvanced: (sceneIndex) => this.onSceneAdvanced?.(sceneIndex),

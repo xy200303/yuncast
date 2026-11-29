@@ -1991,4 +1991,20 @@ export interface ProgramGate {
   broadcastMode: BroadcastMode | null
 }
 
+// ---------- 应用窗口录屏与截图 ----------
+
+export interface RecordingState {
+  recording: boolean
+  startedAt?: number
+  file?: string
+  showCursor?: boolean
+  lastFile?: string
+}
+
+export interface RecordCmdPayload {
+  action: 'start' | 'stop'
+  showCursor?: boolean
+}
+
+
 

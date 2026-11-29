@@ -14,16 +14,17 @@ const MINIMAX_PARAMS: ParamSpec[] = [
     type: 'select',
     default: '',
     options: [
-      { value: '', label: '自动（不指定）' },
-      { value: 'happy', label: '开心 (happy)' },
-      { value: 'neutral', label: '中性 (neutral)' },
-      { value: 'surprised', label: '惊喜 (surprised)' },
-      { value: 'sad', label: '悲伤 (sad)' },
-      { value: 'angry', label: '生气 (angry)' },
-      { value: 'fearful', label: '紧张 (fearful)' },
-      { value: 'disgusted', label: '厌恶 (disgusted)' }
+      { value: '', label: '自动随文推理（Speech 2.8 强烈推荐）' },
+      { value: 'fluent', label: '生动流利 (fluent)' },
+      { value: 'calm', label: '平静自然 (calm)' },
+      { value: 'happy', label: '开心愉悦 (happy)' },
+      { value: 'surprised', label: '惊喜激动 (surprised)' },
+      { value: 'sad', label: '低落感伤 (sad)' },
+      { value: 'angry', label: '生气严肃 (angry)' },
+      { value: 'fearful', label: '紧张担忧 (fearful)' },
+      { value: 'disgusted', label: '嫌弃吐槽 (disgusted)' }
     ],
-    help: '控制整体情绪色彩，单条话术可覆盖'
+    help: 'Speech 2.8 自带上下文自动情绪推理，留空「自动」最像真人；强制指定反而会锁死单调情绪'
   },
   {
     key: 'language_boost',

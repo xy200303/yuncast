@@ -70,11 +70,19 @@ function volcanoParams(extra: ParamSpec[] = []): ParamSpec[] {
     },
     {
       key: 'emotion',
-      label: '默认情感',
+      label: '默认情感（仅多情感音色）',
       type: 'text',
-      help: '按音色支持填写，如 happy / angry / sad；留空不指定'
+      help: '2.0 大模型音色请优先用「语音指令」或 <cot> 标签；1.0 多情感音色可填 happy / sad / angry 等，留空最自然'
     },
-    { key: 'emotion_scale', label: '情感强度', type: 'number', min: 1, max: 5, default: 2.5 },
+    {
+      key: 'emotion_scale',
+      label: '情感强度',
+      type: 'number',
+      min: 1,
+      max: 5,
+      default: 4,
+      help: '火山非线性强度 [1, 5]，官方标准默认值为 4（低于 3 会明显压平情绪起伏）'
+    },
     ...extra
   ]
 }

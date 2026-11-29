@@ -34,6 +34,7 @@ import { CommentList } from '../live/CommentList'
 import { EventStream } from '../live/EventStream'
 import { AutoResponseDialog } from '../live/AutoResponseDialog'
 import { AudioOutputDialog } from '../live/AudioOutputDialog'
+import { AmbienceBgmMenu } from '../live/AmbienceBgmMenu'
 import { pauseBroadcast, resumeBroadcast } from '../../audio/liveControl'
 import { audioEngine } from '../../audio/engine'
 import { useAppStore } from '../../stores/useAppStore'
@@ -658,6 +659,8 @@ export function OnAirPage() {
           </div>
 
           <span className="h-3.5 w-px bg-border" />
+
+          <AmbienceBgmMenu />
 
           <Button
             size="sm"

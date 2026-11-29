@@ -11,16 +11,17 @@ import type {
   ModelConnectionInput,
   PartialDeep,
   TtsConnectionInput,
-  TtsProvider
+  TtsProvider,
+  TtsTestInput
 } from '../../shared/types'
-import type { StorageService } from '../services/StorageService'
-import type { TtsService, TtsTestInput } from '../services/TtsService'
-import type { PromptTemplateService } from '../services/PromptTemplateService'
-import type { AudioPipeline } from '../services/audio/AudioPipeline'
-import type { UpdateService } from '../services/UpdateService'
-import type { McpService } from '../services/McpService'
-import { fetchConnectionModels, listProviderModels, testModelConnection } from '../services/llmModel'
-import { friendlyError } from '../services/errorTranslate'
+import type { StorageService } from '../db/StorageService'
+import type { TtsService } from '../tts/TtsService'
+import type { PromptTemplateService } from '../agent/PromptTemplateService'
+import type { AudioPipeline } from '../audio/AudioPipeline'
+import type { UpdateService } from '../system/UpdateService'
+import type { McpService } from '../agent/McpService'
+import { fetchConnectionModels, listProviderModels, testModelConnection } from '../providers/llmModel'
+import { friendlyError } from '../system/errorTranslate'
 import {
   getLlmProvider,
   getTtsProvider,
@@ -28,7 +29,7 @@ import {
   listTtsProviders,
   secretFieldKeys,
   ttsSecretFieldKeys
-} from '../services/providers/registry'
+} from '../providers/registry'
 
 export interface CoreIpcDeps {
   storage: StorageService

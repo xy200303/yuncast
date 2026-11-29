@@ -2,9 +2,8 @@ import { useEffect, useRef } from 'react'
 
 /** 统一数据变更的 scope（与主进程 DataChangeScope 对齐） */
 export type DataScope =
-  | 'personas'
   | 'voices'
-  | 'scripts'
+  | 'programs'
   | 'drafts'
   | 'knowledge'
   | 'triggers'

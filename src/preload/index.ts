@@ -11,7 +11,6 @@ import type {
   AudioEndPayload,
   AudioLevelPayload,
   AudioPcmPayload,
-  AudioProgressPayload,
   BroadcastSession,
   ConnectorStatus,
   ChatEntry,
@@ -24,9 +23,9 @@ import type {
   MaterialFile,
   LiveComment,
   LaunchResult,
+  LlmProviderManifest,
   McpConfig,
   McpRuntime,
-  RecordingState,
   ModelConnectionInput,
   ModelConnectionSafe,
   ModelFetchResult,
@@ -42,8 +41,9 @@ import type {
   ProducePlanInfo,
   ProduceVoiceOverride,
   Program,
+  ProgramOutline,
+  ProgramScene,
   RemoteTtsVoicesResult,
-  Script,
   ProjectRecord,
   SessionConfig,
   SessionConfigInput,
@@ -64,21 +64,21 @@ import type {
   StatsQuery,
   TtsConnectionInput,
   TtsConnectionSafe,
+  TtsProviderManifest,
   TtsRecord,
   UsageRecord,
   DraftUnit,
   DraftUnitInput,
-  ScriptScene,
   VoiceRecord,
   VoiceUsage,
+  VoiceCloneInput,
+  TempUploadResult,
+  TtsTestInput,
+  TtsTestResult,
   StreamStats,
   Trigger,
   TriggerInput
 } from '../shared/types'
-import type { LlmProviderManifest, TtsProviderManifest } from '../main/services/providers/registry'
-import type { TtsTestInput, TtsTestResult } from '../main/services/TtsService'
-import type { VoiceCloneInput } from '../main/services/VoiceService'
-import type { TempUploadResult } from '../main/services/TempUpload'
 
 /**
  * 渲染进程唯一可见的 API 白名单。
@@ -303,17 +303,6 @@ const api = {
     stopAux: () => ipcRenderer.invoke(IPC.audioStopAux) as Promise<AudioCommandResult>,
     /** 试听暂停/继续（aux 槽用户级暂停：不消费队列，主槽播报照常） */
     pauseAux: (paused: boolean) => ipcRenderer.invoke(IPC.audioPauseAux, paused) as Promise<AudioCommandResult>,
-    /** 章内 seek（预制节目长音频）：主槽从指定毫秒位置继续播 */
-    seekMain: (offsetMs: number) =>
-      ipcRenderer.invoke(IPC.audioSeekMain, offsetMs) as Promise<AudioCommandResult>,
-    /** 订阅主槽播放进度（预制节目进度条用），返回取消订阅函数 */
-    onProgress: (cb: (payload: AudioProgressPayload) => void) => {
-      const listener = (_e: Electron.IpcRendererEvent, payload: AudioProgressPayload) => cb(payload)
-      ipcRenderer.on(IPC.audioProgressEvent, listener)
-      return () => {
-        ipcRenderer.removeListener(IPC.audioProgressEvent, listener)
-      }
-    },
     /** 订阅 PCM 片（本机监听唯一数据流），返回取消订阅函数 */
     onPcm: (cb: (payload: AudioPcmPayload) => void) => {
       const listener = (_e: Electron.IpcRendererEvent, payload: AudioPcmPayload) => cb(payload)
@@ -523,9 +512,9 @@ const api = {
     /** 生产前的合成计划摘要（声音选择弹窗）：段数、就绪/待合成计数、声音描述、粗估时长 */
     producePlan: (id: string) => ipcRenderer.invoke(IPC.programProducePlan, id) as Promise<ProducePlanInfo>,
     /** 节目的编排（场景序列） */
-    scenes: (id: string) => ipcRenderer.invoke(IPC.programScenesGet, id) as Promise<ScriptScene[]>,
-    plans: () => ipcRenderer.invoke(IPC.programPlans) as Promise<Script[]>,
-    saveScenes: (id: string, scenes: ScriptScene[]) =>
+    scenes: (id: string) => ipcRenderer.invoke(IPC.programScenesGet, id) as Promise<ProgramScene[]>,
+    plans: () => ipcRenderer.invoke(IPC.programPlans) as Promise<ProgramOutline[]>,
+    saveScenes: (id: string, scenes: ProgramScene[]) =>
       ipcRenderer.invoke(IPC.programScenesSave, id, scenes) as Promise<{ ok: boolean; error?: string }>,
     /** 节目音频进度（段总数/ready/synthesizing/pending/failed） */
     audioProgress: (id: string) => ipcRenderer.invoke(IPC.programAudioProgress, id) as Promise<ProgramAudioProgress>,
@@ -644,34 +633,6 @@ const api = {
       ipcRenderer.on(IPC.mcpStateEvent, listener)
       return () => {
         ipcRenderer.removeListener(IPC.mcpStateEvent, listener)
-      }
-    }
-  },
-  /**
-   * 通用录屏：start/stop 由 UI 按钮或 MCP 工具发起；渲染层是采集本体——
-   * onCmd 收到 start 就 getDisplayMedia 开录，分块走 chunk 回传，stop 时收尾后 done。
-   */
-  record: {
-    start: (name?: string, showCursor?: boolean) =>
-      ipcRenderer.invoke(IPC.recordStart, name, showCursor) as Promise<{ ok: true; file: string } | { ok: false; error: string }>,
-    stop: () => ipcRenderer.invoke(IPC.recordStop) as Promise<{ ok: true; file: string } | { ok: false; error: string }>,
-    state: () => ipcRenderer.invoke(IPC.recordState) as Promise<RecordingState>,
-    chunk: (base64: string) => ipcRenderer.invoke(IPC.recordChunk, base64) as Promise<boolean>,
-    ready: (container?: string) => ipcRenderer.invoke(IPC.recordReady, container) as Promise<void>,
-    fail: (error: string) => ipcRenderer.invoke(IPC.recordFail, error) as Promise<void>,
-    done: () => ipcRenderer.invoke(IPC.recordDone) as Promise<void>,
-    onCmd: (cb: (cmd: { action: 'start' | 'stop'; showCursor?: boolean }) => void) => {
-      const listener = (_e: Electron.IpcRendererEvent, cmd: { action: 'start' | 'stop'; showCursor?: boolean }) => cb(cmd)
-      ipcRenderer.on(IPC.recordCmdEvent, listener)
-      return () => {
-        ipcRenderer.removeListener(IPC.recordCmdEvent, listener)
-      }
-    },
-    onState: (cb: (state: RecordingState) => void) => {
-      const listener = (_e: Electron.IpcRendererEvent, state: RecordingState) => cb(state)
-      ipcRenderer.on(IPC.recordStateEvent, listener)
-      return () => {
-        ipcRenderer.removeListener(IPC.recordStateEvent, listener)
       }
     }
   }

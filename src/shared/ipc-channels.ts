@@ -100,13 +100,8 @@ export const IPC = {
   /** main → renderer：播报控制（主播工具 pause_broadcast/resume_broadcast/skip_current 触发） */
   playbackControlEvent: 'playback:control',
 
-  // 人设卡
-  personaList: 'persona:list',
-  personaChanged: 'persona:changed',
-  /** 统一数据变更（personas/voices/knowledge/drafts/triggers/sessions）：界面按 scope 重拉对应数据 */
+  /** 统一数据变更（voices/knowledge/drafts/triggers/sessions）：界面按 scope 重拉对应数据 */
   dataChanged: 'data:changed',
-  personaSave: 'persona:save',
-  personaRemove: 'persona:remove',
 
   // 实时 TTS 流式合成（主进程内部：AudioPipeline 的 PCM 生产者，不再直接对渲染层开口）
   /** 主进程 → 渲染层：音频 PCM 片（唯一的出声数据流） */
@@ -128,10 +123,6 @@ export const IPC = {
   audioStopAux: 'audio:stop-aux',
   /** 渲染层 → 主进程：aux 槽用户级暂停/继续（试听条；与解码背压是两码事） */
   audioPauseAux: 'audio:pause-aux',
-  /** 渲染层 → 主进程：主槽章内 seek（预制节目长音频；ffmpeg 以 -ss 重启解码） */
-  audioSeekMain: 'audio:seek-main',
-  /** 主进程 → 渲染层：主槽播放进度（预制节目进度条用） */
-  audioProgressEvent: 'audio:progress',
 
   // 音色库（M8 声音克隆）
   voiceList: 'voice:list',
@@ -289,18 +280,5 @@ export const IPC = {
   mcpSave: 'mcp:save',
   mcpState: 'mcp:state',
   /** main → renderer：MCP 服务运行状态（运行中/端口被占/会话数） */
-  mcpStateEvent: 'mcp:state-event',
-
-  // 通用录屏：主进程发起/停止 + 状态查询，渲染层采集（getDisplayMedia + MediaRecorder）分块回传落盘
-  recordStart: 'record:start',
-  recordStop: 'record:stop',
-  recordState: 'record:state',
-  /** renderer → main：分块数据 / 采集就绪 / 启动失败 / 收尾完成 */
-  recordChunk: 'record:chunk',
-  recordReady: 'record:ready',
-  recordFail: 'record:fail',
-  recordDone: 'record:done',
-  /** main → renderer：录制命令（start/stop）与状态广播 */
-  recordCmdEvent: 'record:cmd-event',
-  recordStateEvent: 'record:state-event'
+  mcpStateEvent: 'mcp:state-event'
 } as const

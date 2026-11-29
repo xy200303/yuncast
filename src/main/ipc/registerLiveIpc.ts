@@ -7,23 +7,24 @@ import type {
   DraftBriefParams,
   PoolSayInput,
   SessionConfig,
-  SessionConfigInput
+  SessionConfigInput,
+  VoiceCloneInput
 } from '../../shared/types'
-import { StorageService } from '../services/StorageService'
-import type { SpeechPool } from '../services/SpeechPool'
-import type { AgentService } from '../services/AgentService'
-import type { ProgramPlaybackService } from '../services/ProgramPlaybackService'
-import type { BroadcastCoordinator } from '../services/BroadcastCoordinator'
-import type { AudioPipeline } from '../services/audio/AudioPipeline'
-import type { VoiceService, VoiceCloneInput } from '../services/VoiceService'
-import type { TempUploadService } from '../services/TempUpload'
-import type { AudioStyleService } from '../services/AudioStyleService'
-import type { StreamService } from '../services/stream/StreamService'
-import type { ConnectorService } from '../services/ConnectorService'
-import { resolveVoiceRef } from '../services/voiceRef'
-import { friendlyError } from '../services/errorTranslate'
-import { installVirtualCable } from '../services/VirtualCable'
-import { inspectCloneSample } from '../services/audio/sampleAudio'
+import { StorageService } from '../db/StorageService'
+import type { SpeechPool } from '../live/SpeechPool'
+import type { AgentService } from '../agent/AgentService'
+import type { ProgramPlaybackService } from '../live/ProgramPlaybackService'
+import type { BroadcastCoordinator } from '../live/BroadcastCoordinator'
+import type { AudioPipeline } from '../audio/AudioPipeline'
+import type { VoiceService } from '../tts/VoiceService'
+import type { TempUploadService } from '../tts/TempUpload'
+import type { AudioStyleService } from '../tts/AudioStyleService'
+import type { StreamService } from '../live/stream/StreamService'
+import type { ConnectorService } from '../live/ConnectorService'
+import { resolveVoiceRef } from '../tts/voiceRef'
+import { friendlyError } from '../system/errorTranslate'
+import { installVirtualCable } from '../live/VirtualCable'
+import { inspectCloneSample } from '../audio/sampleAudio'
 import { broadcastToWindows, guard } from './guard'
 
 export interface LiveIpcDeps {

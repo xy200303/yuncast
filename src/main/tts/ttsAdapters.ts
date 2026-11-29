@@ -1,0 +1,653 @@
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { friendlyError } from '../system/errorTranslate'
+import type {
+  RemoteTtsVoice,
+  RemoteTtsVoicesResult,
+  TtsConnection,
+  TtsModelSpec,
+  TtsProvider
+} from '../../shared/types'
+
+export interface TtsRoute {
+  provider: TtsProvider
+  connection: TtsConnection
+  modelId: string
+  model: TtsModelSpec
+  voice: string
+  isClone: boolean
+  params: Record<string, string | number | boolean>
+}
+
+const VOLCANO_V3_URL = 'https://openspeech.bytedance.com/api/v3/tts/unidirectional'
+const VOLCANO_V3_END_CODE = 20000000
+const BAILIAN_TTS_PATH = '/services/aigc/multimodal-generation/generation'
+const BAILIAN_QWEN_TTS_PREFIX = 'qwen3-tts'
+const MAAS_TTS_PATH = '/services/audio/tts/SpeechSynthesizer'
+const BAILIAN_DEFAULT_BASE = 'https://dashscope.aliyuncs.com/api/v1'
+const BAILIAN_INTL_BASE = 'https://dashscope-intl.aliyuncs.com/api/v1'
+const REQUEST_TIMEOUT_MS = 30000
+
+interface BailianTarget {
+  url: string
+  body: Record<string, unknown>
+}
+
+export function asNumber(value: unknown, fallback: number): number {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : fallback
+}
+
+/** 语气指令上限 100 字符（百炼官方约束；火山 context_texts 同口径截断防呆） */
+export function clampInstruction(raw: unknown): string {
+  return Array.from(String(raw ?? '').trim()).slice(0, 100).join('')
+}
+
+/**
+ * 清洗发给单人 TTS 模型的语气指令（防双人/多人模式下语速忽快忽慢）
+ */
+export function sanitizeAcousticInstruction(raw: string): string {
+  let text = clampInstruction(raw)
+  if (!text) return ''
+  text = text
+    .replace(/(刻意|适当|明显|突然)?(放慢|放缓|减慢|加快|加速|拉快|拉慢)(一下)?(语速|节奏|说话)?/g, '')
+    .replace(/(语速|节奏)(极快|很快|很慢|极慢|偏慢|偏快|急促|飞快|缓慢|慢吞吞)/g, '')
+    .replace(/(一字一顿|拖长音|拉长尾音|极快语速|慢慢说|缓缓道来|急促地)/g, '')
+    .replace(/(双人|多人)(自然)?(对谈|聊天|对话|播客)[，,、\s]*/g, '')
+    .replace(/(主讲|搭档|嘉宾|助播)[^，,。；;]{0,16}[，,、\s]*/g, '')
+    .replace(/[，,、；;]{2,}/g, '，')
+    .replace(/^[，,、；;\s]+|[，,、；;\s]+$/g, '')
+    .trim()
+  if (!text) return '自然松弛的日常聊天口吻，语速平稳均匀'
+  if (!/语速/.test(text) && Array.from(text).length <= 90) {
+    text = `${text}，语速平稳自然`
+  }
+  return clampInstruction(text)
+}
+
+function seedForText(text: string): number {
+  const digest = createHash('sha1').update(text).digest()
+  return digest.readUInt32BE(0) % 65536
+}
+
+function combinedSignal(signal?: AbortSignal): AbortSignal {
+  return signal
+    ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
+    : AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+}
+
+function bailianEndpoints(params: Record<string, string | number | boolean>): {
+  region: string
+  generalBase: string
+  maasHost: (workspaceId: string) => string
+} {
+  const region = String(params.region ?? '').trim() || 'cn-beijing'
+  const defaultGeneral = region === 'ap-southeast-1' ? BAILIAN_INTL_BASE : BAILIAN_DEFAULT_BASE
+  const generalBase = (String(params.baseUrl ?? '').trim() || defaultGeneral).replace(/\/+$/, '')
+  return {
+    region,
+    generalBase,
+    maasHost: (workspaceId: string) => `https://${workspaceId}.${region}.maas.aliyuncs.com/api/v1`
+  }
+}
+
+function buildBailianTarget(
+  text: string,
+  route: TtsRoute,
+  extra: { stream: boolean }
+): BailianTarget {
+  const credentials = route.connection.params
+  const ep = bailianEndpoints(credentials)
+  const instruction = route.model.instruction ? clampInstruction(route.params.instruction) : ''
+
+  if (route.modelId.startsWith(BAILIAN_QWEN_TTS_PREFIX)) {
+    return {
+      url: `${ep.generalBase}${BAILIAN_TTS_PATH}`,
+      body: {
+        model: route.modelId,
+        input: {
+          text,
+          voice: route.voice,
+          language_type: String(route.params.language_type ?? '') || 'Auto',
+          ...(instruction ? { instruction } : {})
+        }
+      }
+    }
+  }
+
+  const workspaceId = String(credentials.workspaceId ?? '')
+  if (!workspaceId) {
+    throw new Error(
+      `模型 ${route.modelId} 需要「业务空间 ID」（设置 → 语音合成 → 阿里云百炼接入）：端点形如 https://{业务空间ID}.${ep.region}.maas.aliyuncs.com`
+    )
+  }
+  const maasBase = ep.maasHost(workspaceId)
+  return {
+    url: `${maasBase}${MAAS_TTS_PATH}`,
+    body: {
+      model: route.modelId,
+      input: {
+        text,
+        voice: route.voice,
+        format: extra.stream ? 'pcm' : String(route.params.format ?? 'mp3'),
+        sample_rate: asNumber(route.params.sample_rate, 24000),
+        volume: asNumber(route.params.volume, 50),
+        rate: asNumber(route.params.rate, 1),
+        pitch: asNumber(route.params.pitch, 1),
+        seed: seedForText(text),
+        ...(instruction ? { instruction } : {})
+      }
+    }
+  }
+}
+
+export async function synthesizeVolcanoAdapter(
+  text: string,
+  outPath: string,
+  route: TtsRoute,
+  signal?: AbortSignal,
+  sectionId?: string
+): Promise<void> {
+  const apiKey = String(route.connection.params.apiKey ?? '')
+  if (!apiKey) {
+    throw new Error('火山引擎接入缺 API Key：到设置 → 语音合成填新版控制台的 API Key')
+  }
+  const p = route.params
+  const format = String(p.format ?? 'mp3')
+  const emotion = String(p.emotion ?? '').trim()
+  const pitch = asNumber(p.pitch, 0)
+  const instruction = route.model.instruction ? clampInstruction(p.instruction) : ''
+  const additions: Record<string, unknown> = {}
+  if (pitch !== 0) additions.post_process = { pitch }
+  if (route.model.instruction && instruction) {
+    additions.context_texts = [instruction]
+  }
+  if (String(p.model ?? '') === 'seed-tts-2.0-expressive') additions.use_tag_parser = true
+  if (sectionId && (route.modelId === 'seed-tts-2.0' || route.modelId === 'seed-icl-2.0')) {
+    additions.section_id = sectionId
+  }
+  const reqParams: Record<string, unknown> = {
+    text,
+    speaker: route.voice,
+    ...(typeof p.model === 'string' && p.model.trim() ? { model: p.model } : {}),
+    audio_params: {
+      format,
+      sample_rate: asNumber(p.sample_rate, 24000),
+      speech_rate: asNumber(p.speech_rate, 0),
+      loudness_rate: asNumber(p.loudness_rate, 0),
+      ...(asNumber(p.silence_duration, 0) > 0 ? { silence_duration: asNumber(p.silence_duration, 0) } : {}),
+      ...(emotion ? { emotion, emotion_scale: asNumber(p.emotion_scale, 2.5) } : {})
+    },
+    ...(Object.keys(additions).length > 0 ? { additions: JSON.stringify(additions) } : {})
+  }
+
+  const res = await fetch(VOLCANO_V3_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Api-Key': apiKey,
+      'X-Api-Resource-Id': route.modelId,
+      'X-Api-Request-Id': randomUUID()
+    },
+    body: JSON.stringify({ user: { uid: 'yuncast' }, req_params: reqParams }),
+    signal: combinedSignal(signal)
+  })
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    throw new Error(`火山 TTS 请求失败 ${res.status}: ${body.slice(0, 200)}`)
+  }
+
+  const raw = await res.text()
+  const chunks: Buffer[] = []
+  let finished = false
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    let frame: { code?: number; message?: string; data?: string }
+    try {
+      frame = JSON.parse(trimmed)
+    } catch {
+      continue
+    }
+    if (frame.code === 0 && frame.data) {
+      chunks.push(Buffer.from(frame.data, 'base64'))
+      continue
+    }
+    if (frame.code === VOLCANO_V3_END_CODE) {
+      finished = true
+      break
+    }
+    if (frame.code !== undefined && frame.code !== 0) {
+      throw new Error(`火山 TTS 合成失败: code=${frame.code} ${frame.message ?? ''}`)
+    }
+  }
+  if (chunks.length === 0) {
+    throw new Error(finished ? '火山 TTS 未返回音频数据' : '火山 TTS 响应异常（没有音频帧）')
+  }
+
+  await mkdir(dirname(outPath), { recursive: true }).catch(() => undefined)
+  await writeFile(outPath, Buffer.concat(chunks))
+}
+
+export async function* synthesizeBailianStreamAdapter(
+  sendText: string,
+  route: TtsRoute,
+  signal?: AbortSignal
+): AsyncGenerator<{ pcm: Buffer; sampleRate: number }> {
+  const apiKey = String(route.connection.params.apiKey ?? '')
+  const sampleRate = asNumber(route.params.sample_rate, 24000)
+  const target = buildBailianTarget(sendText, route, { stream: true })
+  const res = await fetch(target.url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+      'X-DashScope-SSE': 'enable'
+    },
+    body: JSON.stringify(target.body),
+    signal: combinedSignal(signal)
+  })
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    throw new Error(`百炼流式 TTS 请求失败 ${res.status}: ${body.slice(0, 200)}`)
+  }
+  if (!res.body) throw new Error('百炼流式 TTS 无响应体')
+
+  const sep = new RegExp(String.fromCharCode(13) + '?\\n{2}')
+  const brk = new RegExp(String.fromCharCode(13) + '?\\n')
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const blocks = buffer.split(sep)
+    buffer = blocks.pop() ?? ''
+    for (const block of blocks) {
+      for (const line of block.split(brk)) {
+        const trimmed = line.trim()
+        if (!trimmed.startsWith('data:')) continue
+        const payload = trimmed.slice(5).trim()
+        if (!payload || payload === '[DONE]') continue
+        let frame: {
+          status_code?: number
+          message?: string
+          output?: { audio?: { data?: string }; finish_reason?: string | null }
+        }
+        try {
+          frame = JSON.parse(payload)
+        } catch {
+          continue
+        }
+        if (frame.status_code && frame.status_code !== 200) {
+          throw new Error(`百炼流式 TTS 返回 ${frame.status_code}${frame.message ? `：${frame.message}` : ''}`)
+        }
+        const base64 = frame.output?.audio?.data
+        if (base64) {
+          yield { pcm: Buffer.from(base64, 'base64'), sampleRate }
+        }
+      }
+    }
+  }
+}
+
+export async function synthesizeBailianAdapter(
+  text: string,
+  outPath: string,
+  route: TtsRoute,
+  signal?: AbortSignal
+): Promise<void> {
+  const apiKey = String(route.connection.params.apiKey ?? '')
+  if (!apiKey) {
+    throw new Error('阿里云百炼接入缺 API Key：到设置 → 语音合成填 API Key')
+  }
+  const target = buildBailianTarget(text, route, { stream: false })
+  const res = await fetch(target.url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`
+    },
+    body: JSON.stringify(target.body),
+    signal: combinedSignal(signal)
+  })
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    throw new Error(`百炼 TTS 请求失败 ${res.status}: ${body.slice(0, 200)}`)
+  }
+  const data = (await res.json()) as {
+    output?: { audio?: { url?: string } }
+    code?: string
+    message?: string
+  }
+  const audioUrl = data.output?.audio?.url
+  if (!audioUrl) {
+    throw new Error(`百炼 TTS 未返回音频地址${data.message ? `：${data.message}` : ''}`)
+  }
+  const audioRes = await fetch(audioUrl, { signal: combinedSignal(signal) })
+  if (!audioRes.ok) throw new Error(`百炼音频下载失败 ${audioRes.status}`)
+  await mkdir(dirname(outPath), { recursive: true }).catch(() => undefined)
+  await writeFile(outPath, Buffer.from(await audioRes.arrayBuffer()))
+}
+
+function minimaxBaseUrl(params: Record<string, string | number | boolean>): string {
+  const custom = String(params.baseUrl ?? '').trim()
+  if (custom) return custom.replace(/\/+$/, '')
+  return String(params.region ?? 'cn').trim() === 'intl'
+    ? 'https://api.minimax.io'
+    : 'https://api.minimaxi.com'
+}
+
+export async function synthesizeMiniMaxAdapter(
+  text: string,
+  outPath: string,
+  route: TtsRoute,
+  signal?: AbortSignal
+): Promise<void> {
+  const apiKey = String(route.connection.params.apiKey ?? '').trim()
+  if (!apiKey) throw new Error('MiniMax 接入缺 API Key：到设置 → 语音合成填 API Key')
+  const base = minimaxBaseUrl(route.connection.params)
+  const emotion = String(route.params.emotion ?? '').trim()
+  const languageBoost = String(route.params.language_boost ?? '').trim() || 'auto'
+  const format = String(route.params.format ?? 'mp3')
+  const res = await fetch(`${base}/v1/t2a_v2`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`
+    },
+    body: JSON.stringify({
+      model: route.modelId,
+      text,
+      stream: false,
+      output_format: 'hex',
+      language_boost: languageBoost,
+      voice_setting: {
+        voice_id: route.voice,
+        speed: asNumber(route.params.rate, 1),
+        vol: asNumber(route.params.vol, 1),
+        pitch: Math.round(asNumber(route.params.pitch, 0)),
+        ...(emotion ? { emotion } : {})
+      },
+      audio_setting: {
+        sample_rate: asNumber(route.params.sample_rate, 32000),
+        bitrate: 128000,
+        format,
+        channel: 1
+      }
+    }),
+    signal: combinedSignal(signal)
+  })
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    throw new Error(`MiniMax TTS 请求失败 ${res.status}: ${body.slice(0, 200)}`)
+  }
+  const data = (await res.json()) as {
+    data?: { audio?: string }
+    base_resp?: { status_code?: number; status_msg?: string }
+  }
+  const statusCode = data.base_resp?.status_code
+  if (statusCode !== undefined && statusCode !== 0) {
+    throw new Error(`MiniMax TTS 返回错误 (${statusCode})：${data.base_resp?.status_msg ?? '未知错误'}`)
+  }
+  const hex = data.data?.audio
+  if (!hex) throw new Error('MiniMax TTS 未返回音频数据')
+  await mkdir(dirname(outPath), { recursive: true }).catch(() => undefined)
+  await writeFile(outPath, Buffer.from(hex, 'hex'))
+}
+
+function fishBaseUrl(params: Record<string, string | number | boolean>): string {
+  const custom = String(params.baseUrl ?? '').trim()
+  return (custom || 'https://api.fish.audio').replace(/\/+$/, '')
+}
+
+export async function synthesizeFishAdapter(
+  text: string,
+  outPath: string,
+  route: TtsRoute,
+  signal?: AbortSignal
+): Promise<void> {
+  const apiKey = String(route.connection.params.apiKey ?? '').trim()
+  if (!apiKey) throw new Error('Fish Audio 接入缺 API Key：到设置 → 语音合成填 API Key')
+  const base = fishBaseUrl(route.connection.params)
+  const format = String(route.params.format ?? 'mp3')
+  const res = await fetch(`${base}/v1/tts`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+      model: route.modelId
+    },
+    body: JSON.stringify({
+      text,
+      reference_id: route.voice,
+      format,
+      temperature: asNumber(route.params.temperature, 0.7),
+      top_p: asNumber(route.params.top_p, 0.7),
+      prosody: {
+        speed: asNumber(route.params.rate, 1)
+      }
+    }),
+    signal: combinedSignal(signal)
+  })
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    throw new Error(`Fish Audio 请求失败 ${res.status}: ${body.slice(0, 200)}`)
+  }
+  const buf = Buffer.from(await res.arrayBuffer())
+  if (buf.length === 0) throw new Error('Fish Audio 未返回音频数据')
+  await mkdir(dirname(outPath), { recursive: true }).catch(() => undefined)
+  await writeFile(outPath, buf)
+}
+
+function elevenLabsBaseUrl(params: Record<string, string | number | boolean>): string {
+  const custom = String(params.baseUrl ?? '').trim()
+  return (custom || 'https://api.elevenlabs.io').replace(/\/+$/, '')
+}
+
+export async function synthesizeElevenLabsAdapter(
+  text: string,
+  outPath: string,
+  route: TtsRoute,
+  signal?: AbortSignal,
+  context?: { prevText?: string; nextText?: string }
+): Promise<void> {
+  const apiKey = String(route.connection.params.apiKey ?? '').trim()
+  if (!apiKey) throw new Error('ElevenLabs 接入缺 API Key：到设置 → 语音合成填 API Key')
+  const base = elevenLabsBaseUrl(route.connection.params)
+  const outputFormat = String(route.params.output_format ?? 'mp3_44100_128')
+  const url = `${base}/v1/text-to-speech/${encodeURIComponent(route.voice)}?output_format=${encodeURIComponent(outputFormat)}`
+  const body: Record<string, unknown> = {
+    text,
+    model_id: route.modelId,
+    voice_settings: {
+      stability: asNumber(route.params.stability, 0.5),
+      similarity_boost: asNumber(route.params.similarity_boost, 0.75),
+      style: asNumber(route.params.style, 0),
+      speed: asNumber(route.params.rate, 1)
+    }
+  }
+  if (context?.prevText?.trim()) body.previous_text = context.prevText.trim()
+  if (context?.nextText?.trim()) body.next_text = context.nextText.trim()
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'audio/mpeg',
+      'xi-api-key': apiKey
+    },
+    body: JSON.stringify(body),
+    signal: combinedSignal(signal)
+  })
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '')
+    throw new Error(`ElevenLabs 请求失败 ${res.status}: ${errText.slice(0, 200)}`)
+  }
+  const buf = Buffer.from(await res.arrayBuffer())
+  if (buf.length === 0) throw new Error('ElevenLabs 未返回音频数据')
+  await mkdir(dirname(outPath), { recursive: true }).catch(() => undefined)
+  await writeFile(outPath, buf)
+}
+
+export async function fetchRemoteVoicesAdapter(
+  connection: TtsConnection,
+  query?: string
+): Promise<RemoteTtsVoicesResult> {
+  try {
+    const apiKey = String(connection.params.apiKey ?? '').trim()
+    if (connection.providerId === 'minimax') {
+      if (!apiKey) return { ok: false, voices: [], dynamic: true, error: '未填写 MiniMax API Key' }
+      const base = minimaxBaseUrl(connection.params)
+      const res = await fetch(`${base}/v1/get_voice`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({ voice_type: 'all' }),
+        signal: AbortSignal.timeout(15000)
+      })
+      if (!res.ok) {
+        const body = await res.text().catch(() => '')
+        return { ok: false, voices: [], dynamic: true, error: `MiniMax 拉取音色失败 ${res.status}: ${body.slice(0, 160)}` }
+      }
+      const data = (await res.json()) as {
+        base_resp?: { status_code?: number; status_msg?: string }
+        system_voice?: { voice_id?: string; voice_name?: string; description?: string[] | string }[]
+        voice_cloning?: { voice_id?: string; voice_name?: string; description?: string[] | string }[]
+        voice_generation?: { voice_id?: string; voice_name?: string; description?: string[] | string }[]
+      }
+      if (data.base_resp?.status_code && data.base_resp.status_code !== 0) {
+        return {
+          ok: false,
+          voices: [],
+          dynamic: true,
+          error: `MiniMax 返回错误 (${data.base_resp.status_code})：${data.base_resp.status_msg ?? ''}`
+        }
+      }
+      const mapGroup = (
+        items: { voice_id?: string; voice_name?: string; description?: string[] | string }[] | undefined,
+        group: string
+      ): RemoteTtsVoice[] =>
+        (items ?? [])
+          .filter((item) => Boolean(item.voice_id?.trim()))
+          .map((item) => ({
+            id: item.voice_id!.trim(),
+            name: (item.voice_name || item.voice_id || '').trim(),
+            group,
+            desc: Array.isArray(item.description)
+              ? item.description.filter(Boolean).join(' · ')
+              : (item.description ?? '')
+          }))
+      const voices = [
+        ...mapGroup(data.voice_cloning, '我的克隆音色'),
+        ...mapGroup(data.voice_generation, '声音设计'),
+        ...mapGroup(data.system_voice, '系统音色')
+      ]
+      return { ok: true, voices, dynamic: true }
+    }
+
+    if (connection.providerId === 'fish') {
+      if (!apiKey) return { ok: false, voices: [], dynamic: true, error: '未填写 Fish Audio API Key' }
+      const base = fishBaseUrl(connection.params)
+      const headers = { Authorization: `Bearer ${apiKey}` }
+      const q = (query ?? '').trim()
+      const qs = new URLSearchParams({
+        page_size: '60',
+        page_number: '1',
+        sort_by: 'score',
+        ...(q ? { title: q } : {})
+      })
+      const [selfRes, pubRes] = await Promise.all([
+        fetch(`${base}/model?self=true&page_size=40&page_number=1`, {
+          headers,
+          signal: AbortSignal.timeout(15000)
+        }).catch(() => null),
+        fetch(`${base}/model?${qs.toString()}`, {
+          headers,
+          signal: AbortSignal.timeout(15000)
+        })
+      ])
+      if (!pubRes.ok) {
+        const body = await pubRes.text().catch(() => '')
+        return { ok: false, voices: [], dynamic: true, error: `Fish Audio 拉取音色失败 ${pubRes.status}: ${body.slice(0, 160)}` }
+      }
+      type FishModelItem = {
+        _id?: string
+        id?: string
+        title?: string
+        description?: string
+        languages?: string[]
+        samples?: { audio?: string }[]
+      }
+      const parseItems = (items: FishModelItem[] | undefined, group: string): RemoteTtsVoice[] =>
+        (items ?? [])
+          .filter((item) => Boolean((item._id || item.id)?.trim()))
+          .map((item) => ({
+            id: (item._id || item.id)!.trim(),
+            name: (item.title || item._id || item.id || '').trim(),
+            group,
+            desc: [item.languages?.join('/'), item.description].filter(Boolean).join(' · ').slice(0, 100),
+            previewUrl: item.samples?.[0]?.audio
+          }))
+      const selfData = selfRes?.ok ? ((await selfRes.json().catch(() => ({}))) as { items?: FishModelItem[] }) : {}
+      const pubData = (await pubRes.json()) as { items?: FishModelItem[] }
+      const seen = new Set<string>()
+      const voices: RemoteTtsVoice[] = []
+      for (const v of [...parseItems(selfData.items, '我的音色'), ...parseItems(pubData.items, '社区热门')]) {
+        if (seen.has(v.id)) continue
+        seen.add(v.id)
+        voices.push(v)
+      }
+      return { ok: true, voices, dynamic: true }
+    }
+
+    if (connection.providerId === 'elevenlabs') {
+      if (!apiKey) return { ok: false, voices: [], dynamic: true, error: '未填写 ElevenLabs API Key' }
+      const base = elevenLabsBaseUrl(connection.params)
+      const res = await fetch(`${base}/v1/voices`, {
+        headers: { 'xi-api-key': apiKey },
+        signal: AbortSignal.timeout(15000)
+      })
+      if (!res.ok) {
+        const body = await res.text().catch(() => '')
+        return { ok: false, voices: [], dynamic: true, error: `ElevenLabs 拉取音色失败 ${res.status}: ${body.slice(0, 160)}` }
+      }
+      const data = (await res.json()) as {
+        voices?: {
+          voice_id?: string
+          name?: string
+          category?: string
+          description?: string
+          preview_url?: string
+          labels?: Record<string, string>
+        }[]
+      }
+      const categoryLabel: Record<string, string> = {
+        cloned: '我的克隆音色',
+        generated: '声音设计',
+        premade: '官方内置音色',
+        professional: '专业音色'
+      }
+      const voices: RemoteTtsVoice[] = (data.voices ?? [])
+        .filter((item) => Boolean(item.voice_id?.trim()))
+        .map((item) => {
+          const labelSummary = item.labels ? Object.values(item.labels).filter(Boolean).slice(0, 3).join(' · ') : ''
+          return {
+            id: item.voice_id!.trim(),
+            name: (item.name || item.voice_id || '').trim(),
+            group: categoryLabel[item.category ?? ''] ?? (item.category || '官方音色'),
+            desc: (item.description || labelSummary).slice(0, 100),
+            previewUrl: item.preview_url
+          }
+        })
+      return { ok: true, voices, dynamic: true }
+    }
+
+    return { ok: true, voices: [], dynamic: false }
+  } catch (error) {
+    return { ok: false, voices: [], dynamic: true, error: friendlyError(error) }
+  }
+}

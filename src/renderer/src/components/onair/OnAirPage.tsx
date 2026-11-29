@@ -146,7 +146,7 @@ export function OnAirPage() {
     void loadState()
   }, [loadState])
 
-  useDataRefresh(['drafts', 'scripts', 'voices'], () => void loadState())
+  useDataRefresh(['drafts', 'programs', 'voices'], () => void loadState())
 
   const engagePtt = useCallback(() => {
     if (!live || pttActiveRef.current) return

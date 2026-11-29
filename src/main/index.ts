@@ -1,7 +1,10 @@
 import { app, BrowserWindow, Menu, shell } from 'electron'
+import dns from 'node:dns'
 import { appendFileSync, existsSync, mkdirSync, readlinkSync, rmSync, symlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+
+dns.setDefaultResultOrder('ipv4first')
 import { BRAND_DISPLAY } from '../shared/brand'
 import { IPC } from '../shared/ipc-channels'
 import type {
@@ -24,35 +27,34 @@ import { broadcastToWindows } from './ipc/guard'
 import { registerContentIpc } from './ipc/registerContentIpc'
 import { registerCoreIpc } from './ipc/registerCoreIpc'
 import { registerLiveIpc } from './ipc/registerLiveIpc'
-import { AgentService } from './services/AgentService'
-import { AudioStyleService } from './services/AudioStyleService'
-import { BroadcastCoordinator } from './services/BroadcastCoordinator'
-import { ConnectorService } from './services/ConnectorService'
-import { DraftUnitService } from './services/DraftUnitService'
-import { EventBus } from './services/EventBus'
-import { EventHub } from './services/EventHub'
-import { ExportService } from './services/ExportService'
-import { KnowledgeService } from './services/KnowledgeService'
-import { McpService } from './services/McpService'
-import { ProgramPlaybackService } from './services/ProgramPlaybackService'
-import { ProjectFiles } from './services/ProjectFiles'
-import { ProjectService } from './services/ProjectService'
-import { PromptTemplateService } from './services/PromptTemplateService'
-import { ScriptService } from './services/ScriptService'
-import { SessionRecorder } from './services/SessionRecorder'
-import { SpeechPool } from './services/SpeechPool'
-import { StorageService } from './services/StorageService'
-import { TempUploadService } from './services/TempUpload'
-import { TriggerRuntime } from './services/TriggerRuntime'
-import { TtsService } from './services/TtsService'
-import { TtsStreamService } from './services/TtsStreamService'
-import { UpdateService } from './services/UpdateService'
-import { VoiceService } from './services/VoiceService'
-import { AudioPipeline } from './services/audio/AudioPipeline'
-import { PlaybackLoop } from './services/audio/PlaybackLoop'
-import { policyFor } from './services/broadcastPolicy'
-import { StreamService } from './services/stream/StreamService'
-import { getFfmpegPath } from './services/stream/ffmpeg/bin'
+import { AgentService } from './agent/AgentService'
+import { AudioStyleService } from './tts/AudioStyleService'
+import { BroadcastCoordinator } from './live/BroadcastCoordinator'
+import { ConnectorService } from './live/ConnectorService'
+import { DraftUnitService } from './project/DraftUnitService'
+import { EventBus } from './live/EventHub'
+import { EventHub } from './live/EventHub'
+import { ExportService } from './project/ExportService'
+import { KnowledgeService } from './project/KnowledgeService'
+import { McpService } from './agent/McpService'
+import { ProgramPlaybackService } from './live/ProgramPlaybackService'
+import { ProjectFiles } from './project/ProjectFiles'
+import { ProjectService } from './project/ProjectService'
+import { ProgramService } from './project/ProgramService'
+import { PromptTemplateService } from './agent/PromptTemplateService'
+import { SessionRecorder } from './live/SessionRecorder'
+import { SpeechPool } from './live/SpeechPool'
+import { StorageService } from './db/StorageService'
+import { TempUploadService } from './tts/TempUpload'
+import { TriggerRuntime } from './live/TriggerRuntime'
+import { TtsService } from './tts/TtsService'
+import { TtsStreamService } from './tts/TtsStreamService'
+import { UpdateService } from './system/UpdateService'
+import { VoiceService } from './tts/VoiceService'
+import { AudioPipeline } from './audio/AudioPipeline'
+import { PlaybackLoop } from './audio/PlaybackLoop'
+import { StreamService } from './live/stream/StreamService'
+import { getFfmpegPath } from './live/stream/ffmpeg/bin'
 import { followAppTheme, paintAllWindows, titleBarOverlay, watchSystemChrome, windowBackground } from './window-chrome'
 
 function crashNote(kind: string, detail: string): void {
@@ -257,8 +259,8 @@ if (!single) {
     storage.setLaunch(process.execPath, app.isPackaged ? [] : [app.getAppPath()])
     linkCliToPath()
 
-    const script = new ScriptService(storage)
-    const projects = new ProjectService(storage, script)
+    const programs = new ProgramService(storage)
+    const projects = new ProjectService(storage, programs)
     const files = new ProjectFiles(projects, storage)
     const tts = new TtsService(storage, files)
 
@@ -295,7 +297,7 @@ if (!single) {
     recorder = new SessionRecorder(storage, bus)
     recorder.fixUnfinished()
 
-    const draftUnits = new DraftUnitService(storage, tts, script, files)
+    const draftUnits = new DraftUnitService(storage, tts, programs, files)
     draftUnits.onBatchDone = (programId) => broadcastDraftUnitDone(programId)
 
     agent = new AgentService(
@@ -303,7 +305,7 @@ if (!single) {
       pool,
       prompts,
       knowledge,
-      script,
+      programs,
       draftUnits,
       (status: AgentStatus) => broadcastToWindows(IPC.agentStatusEvent, status),
       (event: DirectorTimelineEvent | DirectorTimelineReset) => {
@@ -335,17 +337,24 @@ if (!single) {
     const ttsStream = new TtsStreamService(tts, () => storage.getConfig().live.activeProgramId)
     playback = new PlaybackLoop(pool, () => ttsStream, pipeline)
 
-    const programPlayback = new ProgramPlaybackService(storage, script, draftUnits, pool, agent, null!, streamSvc, tts)
-    programPlayback.recorder = recorder
-
     connector = new ConnectorService(storage, bus, (status: ConnectorStatus) =>
       broadcastToWindows(IPC.connectorStatusEvent, status)
     )
-    // 重新注入已建好的 connector 给 programPlayback 与 agent
-    Object.assign(programPlayback as unknown as Record<string, unknown>, { connector })
     connector.start()
     storage.onConfigChange(() => connector?.restart())
     agent.getConnector = () => connector
+
+    const programPlayback = new ProgramPlaybackService(
+      storage,
+      programs,
+      draftUnits,
+      pool,
+      agent,
+      connector,
+      streamSvc,
+      tts
+    )
+    programPlayback.recorder = recorder
 
     coordinator = new BroadcastCoordinator({
       storage,
@@ -407,8 +416,8 @@ if (!single) {
       if (storage.getConfig().live.activeProgramId !== programId) return
       const program = storage.programList().find((p) => p.id === programId)
       const session = storage.sessionConfigLatest(programId)
-      if (!program || !session) return
-      policyFor(program, session, programPlayback).kickSynthesis(program)
+      if (!program || !session || session.contentSource === 'infinite') return
+      void programPlayback.kickSynthesis(program.id)
     }
 
     draftUnits.onEvent = (u) => {
@@ -417,8 +426,7 @@ if (!single) {
       if (!coordinator?.isLive || storage.getConfig().live.activeProgramId !== u.programId) return
       const program = storage.programList().find((p) => p.id === u.programId)
       const session = storage.sessionConfigLatest(u.programId)
-      if (!program || !session) return
-      if (!policyFor(program, session, programPlayback).autoReloadOnReady) return
+      if (!program || !session || session.contentSource === 'infinite') return
       const loaded = programPlayback.loadActiveSceneDraftUnits()
       if (loaded > 0) console.log(`[YunCast] 新就绪底稿补装 ${loaded} 条`)
     }
@@ -437,10 +445,10 @@ if (!single) {
     }
     projects.onChanged = () => {
       broadcastToWindows(IPC.projectChanged)
-      broadcastDataChanged('scripts')
+      broadcastDataChanged('programs')
     }
 
-    const exporter = new ExportService(storage, script)
+    const exporter = new ExportService(storage, programs)
     exporter.onProgress = (progress) => broadcastToWindows(IPC.programExportEvent, progress)
     agent.getExporter = () => exporter
 
@@ -452,7 +460,7 @@ if (!single) {
       pool,
       agent,
       knowledge,
-      script,
+      programs,
       stream: streamSvc,
       draftUnits,
       programPlayback,
@@ -533,7 +541,7 @@ if (!single) {
       knowledge,
       bus,
       triggers,
-      script,
+      programs,
       projects,
       draftUnits,
       programPlayback,

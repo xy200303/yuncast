@@ -4,15 +4,15 @@ import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { compileSpeechMarkup } from '../src/shared/speechTags'
-import { toSpeechText } from '../src/main/services/speechText'
+import { toSpeechText } from '../src/main/tts/speechText'
 import {
   checkAudioQuality,
   detectSilenceBreakpoints,
   nextBreakpointAfter
-} from '../src/main/services/audio/breakpoints'
-import { inspectCloneSample } from '../src/main/services/audio/sampleAudio'
-import { polishTtsAudio } from '../src/main/services/audio/voicePolish'
-import { getFfmpegPath } from '../src/main/services/stream/ffmpeg/bin'
+} from '../src/main/audio/breakpoints'
+import { inspectCloneSample } from '../src/main/audio/sampleAudio'
+import { polishTtsAudio } from '../src/main/audio/voicePolish'
+import { getFfmpegPath } from '../src/main/live/stream/ffmpeg/bin'
 
 let passed = 0
 let failed = 0

@@ -14,7 +14,7 @@ export function windowBackground(dark: boolean): string {
   return dark ? '#0a0a0a' : '#ffffff'
 }
 
-export function isDarkChrome(): boolean {
+function isDarkChrome(): boolean {
   return nativeTheme.shouldUseDarkColors
 }
 
@@ -24,7 +24,7 @@ export function followAppTheme(appTheme: AppTheme): boolean {
   return nativeTheme.shouldUseDarkColors
 }
 
-export function paintWindowChrome(win: BrowserWindow, dark = isDarkChrome()): void {
+function paintWindowChrome(win: BrowserWindow, dark = isDarkChrome()): void {
   if (process.platform !== 'win32' || win.isDestroyed()) return
   win.setTitleBarOverlay(chrome(dark))
   win.setBackgroundColor(windowBackground(dark))

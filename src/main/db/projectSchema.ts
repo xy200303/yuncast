@@ -5,25 +5,31 @@ import { DatabaseSync } from 'node:sqlite'
  *
  * 一个项目 = 一个目录 = 一个库：项目信息、场次、底稿、导演对话都在同一个文件里，
  * 拷走目录就是完整备份。应用级数据（音色库、模型接入、全局设置）不在这里，见 StorageService。
- *
- * 版本走 `PRAGMA user_version`：版本不一致直接拒绝打开；结构只有当前形态一份，不做迁移。
  */
-export const PROJECT_SCHEMA_VERSION = 10
+export const PROJECT_SCHEMA_VERSION = 11
 
 export type ProjectMeta = {
   id: string
   name: string
-  /** authored = 先备稿再播；live = 播着写；realtime = 不写稿，直接对话合成（项目设置落地前只做展示） */
   type: 'authored' | 'live' | 'realtime'
   createdAt: number
   updatedAt: number
 }
 
-/** 项目库的业务表：场景、底稿、话术池、场次、对话——全部随项目走，跨项目不共享 */
+const CONTENT_TABLES_WITH_PROGRAM_ID = [
+  'session_configs',
+  'draft_units',
+  'pool_items',
+  'live_sessions',
+  'director_sessions',
+  'director_timeline'
+] as const
+
+/** 项目库的业务表：场景、底稿、话术池、场次、对话——全部以 program_id 归属，彻底移除历史 script_id 概念 */
 const CONTENT_DDL = `
   CREATE TABLE IF NOT EXISTS session_configs (
     id TEXT PRIMARY KEY,
-    script_id TEXT NOT NULL,
+    program_id TEXT NOT NULL,
     language TEXT NOT NULL DEFAULT 'Chinese',
     content_type TEXT NOT NULL DEFAULT 'solo',
     instruction TEXT NOT NULL DEFAULT '',
@@ -41,12 +47,12 @@ const CONTENT_DDL = `
     style_dna TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
   );
-  CREATE INDEX IF NOT EXISTS session_configs_script ON session_configs(script_id, created_at DESC);
-  CREATE UNIQUE INDEX IF NOT EXISTS session_configs_script_unique ON session_configs(script_id);
+  CREATE INDEX IF NOT EXISTS session_configs_program ON session_configs(program_id, created_at DESC);
+  CREATE UNIQUE INDEX IF NOT EXISTS session_configs_program_unique ON session_configs(program_id);
 
   CREATE TABLE IF NOT EXISTS draft_units (
     id TEXT PRIMARY KEY,
-    script_id TEXT NOT NULL,
+    program_id TEXT NOT NULL,
     scene_id TEXT NOT NULL DEFAULT '',
     variant_idx INTEGER NOT NULL DEFAULT 0,
     seq INTEGER NOT NULL DEFAULT 0,
@@ -67,12 +73,12 @@ const CONTENT_DDL = `
     text_zh TEXT NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL
   );
-  CREATE INDEX IF NOT EXISTS draft_units_script ON draft_units(script_id, scene_id, status);
+  CREATE INDEX IF NOT EXISTS draft_units_program ON draft_units(program_id, scene_id, status);
 
   CREATE TABLE IF NOT EXISTS pool_items (
     id TEXT PRIMARY KEY,
     live_session_id TEXT NOT NULL DEFAULT '',
-    script_id TEXT NOT NULL DEFAULT '',
+    program_id TEXT NOT NULL DEFAULT '',
     text TEXT NOT NULL,
     turn_id TEXT NOT NULL,
     seq INTEGER NOT NULL DEFAULT 0,
@@ -105,7 +111,7 @@ const CONTENT_DDL = `
 
   CREATE TABLE IF NOT EXISTS live_sessions (
     id TEXT PRIMARY KEY,
-    script_id TEXT NOT NULL,
+    program_id TEXT NOT NULL,
     program_name TEXT NOT NULL DEFAULT '',
     director_model_desc TEXT NOT NULL DEFAULT '',
     started_at INTEGER NOT NULL,
@@ -114,7 +120,7 @@ const CONTENT_DDL = `
     stats TEXT NOT NULL DEFAULT '{}',
     summary TEXT NOT NULL DEFAULT ''
   );
-  CREATE INDEX IF NOT EXISTS live_sessions_script ON live_sessions(script_id, started_at);
+  CREATE INDEX IF NOT EXISTS live_sessions_program ON live_sessions(program_id, started_at);
 
   CREATE TABLE IF NOT EXISTS broadcast_events (
     id TEXT PRIMARY KEY,
@@ -126,23 +132,22 @@ const CONTENT_DDL = `
   CREATE INDEX IF NOT EXISTS broadcast_events_session ON broadcast_events(live_session_id, ts);
 
   CREATE TABLE IF NOT EXISTS director_sessions (
-    script_id TEXT PRIMARY KEY,
+    program_id TEXT PRIMARY KEY,
     purpose TEXT NOT NULL DEFAULT 'prep',
     entries TEXT NOT NULL DEFAULT '[]',
     updated_at INTEGER NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS director_timeline (
-    script_id TEXT NOT NULL,
+    program_id TEXT NOT NULL,
     entry_id TEXT NOT NULL,
     turn_id TEXT NOT NULL DEFAULT '',
     ts INTEGER NOT NULL,
     payload TEXT NOT NULL,
-    PRIMARY KEY (script_id, entry_id)
+    PRIMARY KEY (program_id, entry_id)
   );
 `
 
-/** 素材与附件（知识库）：跨版本都保留的两张表 */
 const MATERIAL_DDL = `
   CREATE TABLE IF NOT EXISTS materials (
     id TEXT PRIMARY KEY,
@@ -180,31 +185,50 @@ const DDL = `
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     type TEXT NOT NULL DEFAULT 'authored',
-    /** 项目简介（注入导演上下文，不进 TTS） */
     theme TEXT NOT NULL DEFAULT '',
-    /** 场次序列（JSON：[{id,title,goal,keyPoints,estDurationMin}]） */
     scenes TEXT NOT NULL DEFAULT '[]',
-    /** 场次推进进度（断播能续） */
     scene_idx INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
 
-  /** TTS 缓存：同文本同参数只合一次；path 指向项目 audio/ 里的文件 */
   CREATE TABLE IF NOT EXISTS tts_cache (
     param_key TEXT PRIMARY KEY,
     path TEXT NOT NULL,
     created_at INTEGER NOT NULL
   );
-
 `
 
-/** 新建（或打开后补齐）项目库，返回连接。 */
+/** 无感升级已有 v10 项目库：自动把旧列名 script_id 更正为 program_id，本地已有项目零损打开 */
+function upgradeProjectColumnsIfNeeded(db: DatabaseSync): void {
+  const ver = readSchemaVersion(db)
+  if (ver === 10) {
+    for (const table of CONTENT_TABLES_WITH_PROGRAM_ID) {
+      const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name?: string }[]
+      const names = new Set(cols.map((c) => c.name))
+      if (names.has('script_id') && !names.has('program_id')) {
+        db.exec(`ALTER TABLE ${table} RENAME COLUMN script_id TO program_id`)
+      }
+    }
+    db.exec('DROP INDEX IF EXISTS session_configs_script')
+    db.exec('DROP INDEX IF EXISTS session_configs_script_unique')
+    db.exec('DROP INDEX IF EXISTS draft_units_script')
+    db.exec('DROP INDEX IF EXISTS live_sessions_script')
+    db.exec('CREATE INDEX IF NOT EXISTS session_configs_program ON session_configs(program_id, created_at DESC)')
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS session_configs_program_unique ON session_configs(program_id)')
+    db.exec('CREATE INDEX IF NOT EXISTS draft_units_program ON draft_units(program_id, scene_id, status)')
+    db.exec('CREATE INDEX IF NOT EXISTS live_sessions_program ON live_sessions(program_id, started_at)')
+    db.exec(`PRAGMA user_version = ${PROJECT_SCHEMA_VERSION}`)
+    db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', ?)").run(String(PROJECT_SCHEMA_VERSION))
+  }
+}
+
 export function openProjectDatabase(file: string, options: { create?: boolean } = {}): DatabaseSync {
   const db = new DatabaseSync(file)
   db.exec('PRAGMA journal_mode = WAL')
   db.exec('PRAGMA busy_timeout = 5000')
   db.exec('PRAGMA foreign_keys = ON')
+  upgradeProjectColumnsIfNeeded(db)
   if (options.create !== false) {
     db.exec(DDL)
     db.exec(CONTENT_DDL)
@@ -223,16 +247,7 @@ export function insertProjectMeta(db: DatabaseSync, meta: ProjectMeta): void {
   db.prepare(
     `INSERT OR REPLACE INTO project (id, name, type, theme, scenes, scene_idx, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    meta.id,
-    meta.name,
-    meta.type,
-    '',
-    '[]',
-    0,
-    meta.createdAt,
-    meta.updatedAt
-  )
+  ).run(meta.id, meta.name, meta.type, '', '[]', 0, meta.createdAt, meta.updatedAt)
   const set = db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)')
   set.run('schema', String(PROJECT_SCHEMA_VERSION))
   set.run('projectId', meta.id)
@@ -240,9 +255,7 @@ export function insertProjectMeta(db: DatabaseSync, meta: ProjectMeta): void {
 }
 
 export function readProjectMeta(db: DatabaseSync): ProjectMeta | null {
-  const row = db
-    .prepare(`SELECT id, name, type, created_at, updated_at FROM project LIMIT 1`)
-    .get() as Record<string, unknown> | undefined
+  const row = db.prepare('SELECT id, name, type, created_at, updated_at FROM project LIMIT 1').get() as Record<string, unknown> | undefined
   if (!row) return null
   return {
     id: String(row.id),

@@ -79,7 +79,49 @@ export interface ParamSpec {
   help?: string
 }
 
-// ---------- TTS 模型能力（docs/10 §6.1：特殊能力仍属于 TTS 模型，不新增"后端"概念） ----------
+/** 底稿库段数硬上限（成本闸） */
+export const DRAFT_HARD_CAP = 200
+
+export interface FieldSpec {
+  key: string
+  label: string
+  type: 'text' | 'password' | 'number' | 'select' | 'switch'
+  placeholder?: string
+  help?: string
+  options?: { value: string; label: string }[]
+  default?: string | number | boolean
+  secret?: boolean
+  optional?: boolean
+  required?: boolean
+  wide?: boolean
+}
+
+export interface LlmEndpointPreset {
+  label: string
+  protocol: LlmApiProtocol
+  baseUrl: string
+}
+
+export interface LlmProviderDef {
+  id: string
+  label: string
+  icon: string
+  note: string
+  supportsDynamicVoices?: boolean
+  capabilities: { tools: boolean; streaming: boolean; contextWindow?: number }
+  defaultApi: LlmApiProtocol
+  configFields: FieldSpec[]
+  endpointPresets?: LlmEndpointPreset[]
+  defaultModel: string
+  modelSuggestions: string[]
+  modelContextWindows?: Record<string, number>
+  toModelConfig(
+    params: Record<string, string | number | boolean>,
+    model: string
+  ): { baseUrl: string; apiKey: string; model: string }
+}
+
+export type LlmProviderManifest = Omit<LlmProviderDef, 'toModelConfig'>
 
 /** 模型种类：普通单人 TTS / 原生长文合成 / 双人播客专用模型 */
 export type TtsModelKind = 'standard' | 'longform' | 'podcast'
@@ -90,62 +132,17 @@ export const TTS_MODEL_KIND_LABEL: Record<TtsModelKind, string> = {
   podcast: '双人播客'
 }
 
-/**
- * 模型能力声明：UI 按它自动变化（隐藏不适用字段），生产入口按它选合成路线（§6.4/§7.6）。
- * manifest 没声明 capabilities 的模型一律按 standard 默认（registry.ttsModelCapabilities 兜底）。
- */
 export interface TtsModelCapabilities {
   kind: TtsModelKind
-  /** 输入形态：单段文本 / 整章长文本 / 双人轮次稿 */
   input: 'text' | 'longText' | 'dialogueTurns'
-  /** 产物形态：整段文件 / 流式 */
   output: 'file' | 'stream'
   minSpeakers: number
   maxSpeakers: number
-  /** 能吃克隆音色（播客模型的 speaker_additions / ICL 音色） */
   supportsCloneVoice: boolean
-  /** 断点续传（播客模型的 retry_task_id + last_finished_round_id） */
   supportsResume: boolean
-  /** 返回逐轮时间戳 */
   supportsTimestamps: boolean
-  /** 单次合成总文本上限（字符） */
   maxTextChars?: number
-  /** 单轮文本上限（字符，podcast） */
   maxCharsPerTurn?: number
-}
-
-// ---------- 统一合成请求（docs/10 §6.5：上层只调统一入口，协议细节归模型适配器） ----------
-
-/** 双人轮次稿的一轮（Agent 生成，角色音色映射后送进 Podcast 模型） */
-export interface PodcastTurn {
-  speaker: string
-  text: string
-}
-
-export type TtsSynthesisRequest =
-  | {
-      type: 'text'
-      text: string
-      voiceId: string
-      instruction?: string
-      rate?: number
-      pitch?: number
-    }
-  | {
-      type: 'podcast'
-      turns: PodcastTurn[]
-      /** 恰好两个发音人（speaker id，顺序 = 主持人 A/B） */
-      speakers: [string, string]
-      useHeadMusic: boolean
-      useTailMusic: boolean
-      /** 语速倍率（1.0 基准）；空 = 接入默认 speech_rate */
-      speechRate?: number
-    }
-
-/** 统一合成入口的返回：产物路径 + 能拿到的时长（播客模型按逐轮时长累加） */
-export interface TtsSynthesisResult {
-  audioPath: string
-  durationMs?: number
 }
 
 /** 服务商下的一个模型（manifest 静态内置，含系统音色目录） */
@@ -155,7 +152,7 @@ export interface TtsModelSpec {
   note?: string
   /** tts=普通合成；clone=复刻/ICL 模型（只吃克隆音色）；realtime 暂不进选择器 */
   kind: 'tts' | 'clone' | 'realtime'
-  /** 能力声明（docs/10 §6.1）；空 = 普通单人 TTS（standard 默认，见 registry.ttsModelCapabilities） */
+  /** 能力声明；空 = 普通单人 TTS（standard 默认） */
   capabilities?: TtsModelCapabilities
   /** 端点需要业务空间 ID（百炼 maas 系） */
   needsWorkspace?: boolean
@@ -173,6 +170,24 @@ export interface TtsModelSpec {
   cloneTarget?: boolean
 }
 
+export interface TtsProviderManifest {
+  id: TtsProvider
+  label: string
+  icon: string
+  note: string
+  supportsDynamicVoices?: boolean
+  capabilities: {
+    streaming: boolean
+    clone: boolean
+    instruction: boolean
+    formats: ('mp3' | 'wav' | 'pcm' | 'ogg_opus')[]
+  }
+  configFields: FieldSpec[]
+  models: TtsModelSpec[]
+  links: { label: string; url: string }[]
+  defaultSynthIntervalMs: number
+}
+
 /**
  * 语音合成的批量偏好。凭据、模型、实时开关都在 tts_connections 接入里（一条 = 一个服务商账号），
  * 合成时按生效音色的归属路由到对应接入（见 TtsService.route）：没有默认接入，也没有默认音色。
@@ -180,21 +195,6 @@ export interface TtsModelSpec {
 /** 收音质感预设：直播间现场麦（默认，复刻手机/领夹麦真实空间感） / 自然播客近讲 / 纯原始干声 */
 export const ACOUSTIC_PROFILES = ['live_mic', 'podcast', 'raw'] as const
 export type AcousticProfile = (typeof ACOUSTIC_PROFILES)[number]
-
-export const ACOUSTIC_PROFILE_META: Record<AcousticProfile, { label: string; desc: string }> = {
-  live_mic: {
-    label: '直播间现场麦（推荐）',
-    desc: '模拟手机/领夹麦现场收音：中频亲和、柔化电子高频毛刺、极轻室内早反射与连续微环境底噪'
-  },
-  podcast: {
-    label: '自然播客近讲',
-    desc: '线性 -16 LUFS 响度对齐 + 轻胸腔暖度 + 轻去齿音，适合知识口播与双人对谈'
-  },
-  raw: {
-    label: '纯原始干声',
-    desc: '仅修剪首尾死静音与防咔哒淡入淡出，不做 EQ 或空间染色'
-  }
-}
 
 export interface TtsConfig {
   /** 批量预合成队列：两次合成请求的最小间隔（毫秒）。0 = 跟随服务商默认（按官方限流文档配在 manifest 里：火山 50 / 百炼 400） */
@@ -479,17 +479,6 @@ export interface McpRuntime {
   error?: string
 }
 
-/** 录屏状态（设置/播放条红点/MCP 工具共用） */
-export interface RecordingState {
-  recording: boolean
-  /** 录制开始时间（毫秒） */
-  startedAt?: number
-  /** 当前录制落盘文件 */
-  file?: string
-  /** 画面里是否带鼠标指针 */
-  showCursor?: boolean
-}
-
 function parseMcp(input: unknown): McpConfig {
   const row = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
   const port = Number(row.port)
@@ -533,9 +522,8 @@ function parseComment(input: unknown): CommentConfig {
 /** 持久化到数据库 app_config 表（单行 JSON）的应用配置。 */
 /** 统一数据变更的 scope：界面订阅 data:changed 后按 scope 重拉对应数据 */
 export type DataChangeScope =
-  | 'personas'
   | 'voices'
-  | 'scripts'
+  | 'programs'
   | 'drafts'
   | 'knowledge'
   | 'triggers'
@@ -707,8 +695,8 @@ export interface PoolReplyTo {
 export interface PoolItem {
   id: string
   sessionId: string
-  /** 这条属于哪本剧本（入池时从当前剧本取；跨剧本的存货不会混进这一场） */
-  scriptId: string
+  /** 所属节目 id（入池时从当前节目取，防止跨节目串台） */
+  programId: string
   text: string
   /** 中文对照（外语节目用）：只用于显示，不参与合成 */
   textZh?: string
@@ -808,50 +796,8 @@ export interface PoolSnapshot {
   failed: PoolItem[]
 }
 
-/** 播出预设：只负责预填三个正交开关，落库后仍可逐项改（docs/12 §12） */
+/** 播出预设：只负责预填三个正交开关，落库后仍可逐项改 */
 export type SessionPreset = '' | 'audiobook' | 'commerce' | 'chat' | 'stage'
-
-export const SESSION_PRESETS: {
-  id: Exclude<SessionPreset, ''>
-  label: string
-  example: string
-  contentSource: SessionContentSource
-  synthMode: SessionSynthMode
-  endMode: SessionEndMode
-}[] = [
-  {
-    id: 'audiobook',
-    label: '有声书 / 播客',
-    example: '一期定了就不改',
-    contentSource: 'script',
-    synthMode: 'async',
-    endMode: 'stop'
-  },
-  {
-    id: 'commerce',
-    label: '带货',
-    example: '底稿循环、缺了补',
-    contentSource: 'script',
-    synthMode: 'async',
-    endMode: 'loop'
-  },
-  {
-    id: 'chat',
-    label: '纯互动 / 闲聊',
-    example: '没底稿，像真人聊天',
-    contentSource: 'infinite',
-    synthMode: 'realtime',
-    endMode: 'forever'
-  },
-  {
-    id: 'stage',
-    label: '宣讲 / 发布',
-    example: '展会循环讲解',
-    contentSource: 'script',
-    synthMode: 'async',
-    endMode: 'loop'
-  }
-]
 
 /** 内容来源：本场话术（有限）/ 边播边无限生成 */
 export type SessionContentSource = 'script' | 'infinite'
@@ -1275,25 +1221,7 @@ export interface MaterialHit {
   kind?: EntryKind
 }
 
-// ---------- 记忆（docs/01 §3.6 三层） ----------
-
-/** 长期记忆：老粉画像 */
-export interface ViewerProfile {
-  name: string
-  /** 互动次数（评论 + remember 调用） */
-  interactions: number
-  /** 问过的问题（最近 20 条） */
-  asks: string[]
-  /** 偏好/特征标签 */
-  tags: string[]
-  /** 导演记的笔记（最近 20 条） */
-  notes: string[]
-  firstSeenAt: number
-  lastSeenAt: number
-}
-
-/** 本场记忆：下播总结 */
-// ---------- 事件驱动与触发体系（docs/01 §3.5） ----------
+// ---------- 事件驱动与触发体系 ----------
 
 export type EventSource = 'pipe' | 'pool' | 'timer' | 'agent' | 'human' | 'system'
 
@@ -1350,12 +1278,12 @@ export interface Trigger {
 
 export type TriggerInput = Omit<Trigger, 'id'> & { id?: string }
 
-// ---------- 剧本与场景（docs/01 §4） ----------
+// ---------- 节目编排与场景 ----------
 
-export interface ScriptScene {
+export interface ProgramScene {
   id: string
   title: string
-  /** 这场要达成什么（开场留人/痛点共鸣/讲解卖点/互动/催单/收尾） */
+  /** 本场段落目标（开场留人/痛点共鸣/讲解卖点/互动/催单/收尾） */
   goal: string
   /** 必讲要点，一行一条 */
   keyPoints: string
@@ -1364,15 +1292,13 @@ export interface ScriptScene {
 }
 
 /**
- * 编排视图（Script）：**不是**库里的资产，只是 program.plan.scenes 的派生形状，
- * 给老调用方（音频单元划分、导出）沿用。id = 节目 id，title = 节目名 · 编排。
+ * 节目编排视图（ProgramOutline）：program.plan.scenes 的派生形状，id = 节目 id。
  */
-export interface Script {
+export interface ProgramOutline {
   id: string
   title: string
-  /** 主题/方向（沿用节目 theme） */
   theme: string
-  scenes: ScriptScene[]
+  scenes: ProgramScene[]
   createdAt: number
   updatedAt: number
 }
@@ -1460,8 +1386,8 @@ export interface Program {
   name: string
   /** 简介（这场讲什么、给谁看；注入导演上下文，不进 TTS） */
   theme: string
-  /** 场次序列（有序、有进度、场景级音频） */
-  plan: { scenes: ScriptScene[] }
+  /** 场次序列（有序、有进度） */
+  plan: { scenes: ProgramScene[] }
   /** 可用素材范围（条目白名单；附件随条目走） */
   knowledgeScope: ProgramKnowledgeScope
   /** 场次推进进度（断播续播用），advance_scene 更新 */
@@ -1765,14 +1691,18 @@ export interface BroadcastEvent {
   payload: Record<string, unknown>
 }
 
-/** 场次内的互动观众：从本场评论按作者聚合；有全局画像（主播长期记忆）的附带过来 */
+/** 场次内的互动观众：从本场评论按作者聚合 */
 export interface SessionViewer {
   name: string
   /** 本场发言数 */
   count: number
   /** 本场发言内容（最近最多 5 条） */
   contents: string[]
-  profile?: ViewerProfile
+  profile?: {
+    interactions: number
+    tags: string[]
+    notes: string[]
+  }
 }
 
 /** 场次详情：话术播出条目（按实际播出顺序）+ 事件流 + 互动观众，前端交错渲染（摘要在 session.summary） */
@@ -1838,16 +1768,6 @@ export interface AudioEndPayload {
   itemId?: string
   /** true = 被跳过/急停打断：渲染层立刻掐断已排的队列，不放完 */
   stopped?: boolean
-}
-
-/** 主槽播放进度（主进程按片节流推来，预制节目长音频的进度条用） */
-export interface AudioProgressPayload {
-  /** 正在播的话术条目 id（与话术池快照的 playing 条目对应） */
-  itemId: string
-  /** 已播位置（毫秒，按已排播 PCM 字节折算；章内 seek 后从新位置继续走） */
-  positionMs: number
-  /** false = 这段已收尾（播完/被打断），渲染层进度归零 */
-  active: boolean
 }
 
 export type AudioBgmAction = 'start' | 'stop' | 'volume'
@@ -1920,7 +1840,6 @@ export interface UsageRecord {
   id: string
   ts: number
   programId: string | null
-  personaId: string
   connectionId: string
   model: string
   kind: UsageKind
@@ -2027,4 +1946,49 @@ export interface SessionStats {
   /** 互动最多观众 TOP10 */
   topViewers: { name: string; count: number }[]
 }
+
+// ---------- 跨进程 IPC 载荷与运行态端口类型 ----------
+
+export interface TtsTestInput {
+  connectionId: string
+  model: string
+  voice?: string
+  text?: string
+}
+
+export interface TtsTestResult {
+  ok: boolean
+  error?: string
+  audioPath?: string
+  latencyMs?: number
+  playing?: boolean
+}
+
+export interface VoiceCloneInput {
+  name: string
+  samplePath?: string
+  sampleUrl?: string
+  authorized: boolean
+  connectionId: string
+  model: string
+  instruction?: string
+}
+
+export interface TempUploadResult {
+  ok: boolean
+  url?: string
+  provider?: string
+  expiresIn?: string
+  converted?: boolean
+  error?: string
+}
+
+export interface ProgramGate {
+  allowLiveEvents: boolean
+  enabledTriggerIds: string[]
+  contentSource: SessionContentSource
+  endMode: SessionEndMode
+  broadcastMode: BroadcastMode | null
+}
+
 

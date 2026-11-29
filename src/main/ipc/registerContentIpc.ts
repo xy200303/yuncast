@@ -8,27 +8,27 @@ import type {
   ProduceVoiceOverride,
   ProgramExportOptions,
   ProgramInput,
-  ScriptScene,
+  ProgramScene,
   SessionExportOptions,
   StatsQuery,
   TriggerInput
 } from '../../shared/types'
-import type { StorageService } from '../services/StorageService'
-import type { KnowledgeService } from '../services/KnowledgeService'
-import type { EventBus } from '../services/EventBus'
-import type { TriggerRuntime } from '../services/TriggerRuntime'
-import type { ScriptService } from '../services/ScriptService'
-import type { ProjectService } from '../services/ProjectService'
-import { ProjectTransferService } from '../services/ProjectTransferService'
-import type { DraftUnitService } from '../services/DraftUnitService'
-import type { ProgramPlaybackService } from '../services/ProgramPlaybackService'
-import type { BroadcastCoordinator } from '../services/BroadcastCoordinator'
-import type { ExportService } from '../services/ExportService'
-import type { SessionRecorder } from '../services/SessionRecorder'
-import type { AgentService } from '../services/AgentService'
-import type { ConnectorService } from '../services/ConnectorService'
-import { resolveVoiceRef } from '../services/voiceRef'
-import { friendlyError } from '../services/errorTranslate'
+import type { StorageService } from '../db/StorageService'
+import type { KnowledgeService } from '../project/KnowledgeService'
+import type { EventBus } from '../live/EventHub'
+import type { TriggerRuntime } from '../live/TriggerRuntime'
+import type { ProgramService } from '../project/ProgramService'
+import type { ProjectService } from '../project/ProjectService'
+import { ProjectTransferService } from '../project/ProjectTransferService'
+import type { DraftUnitService } from '../project/DraftUnitService'
+import type { ProgramPlaybackService } from '../live/ProgramPlaybackService'
+import type { BroadcastCoordinator } from '../live/BroadcastCoordinator'
+import type { ExportService } from '../project/ExportService'
+import type { SessionRecorder } from '../live/SessionRecorder'
+import type { AgentService } from '../agent/AgentService'
+import type { ConnectorService } from '../live/ConnectorService'
+import { resolveVoiceRef } from '../tts/voiceRef'
+import { friendlyError } from '../system/errorTranslate'
 import { guard } from './guard'
 
 export interface ContentIpcDeps {
@@ -36,7 +36,7 @@ export interface ContentIpcDeps {
   knowledge: KnowledgeService
   bus: EventBus
   triggers: TriggerRuntime
-  script: ScriptService
+  programs: ProgramService
   projects: ProjectService
   draftUnits: DraftUnitService
   programPlayback: ProgramPlaybackService
@@ -55,7 +55,7 @@ export function registerContentIpc(deps: ContentIpcDeps): void {
     knowledge,
     bus,
     triggers,
-    script,
+    programs,
     projects,
     draftUnits,
     programPlayback,
@@ -212,12 +212,12 @@ export function registerContentIpc(deps: ContentIpcDeps): void {
   })
 
   // ---------- 节目 ----------
-  ipcMain.handle(IPC.programList, () => script.listPrograms())
+  ipcMain.handle(IPC.programList, () => programs.listPrograms())
   ipcMain.handle(IPC.programSave, (_e, input: ProgramInput, id?: string) =>
-    guard(() => script.saveProgram(input, id))
+    guard(() => programs.saveProgram(input, id))
   )
   ipcMain.handle(IPC.programSetActive, (_e, id: string) => {
-    script.setActiveProgram(String(id ?? ''))
+    programs.setActiveProgram(String(id ?? ''))
     if (id) void agent.warmupSession().catch(() => undefined)
     return storage.getConfig().live.activeProgramId
   })
@@ -237,10 +237,10 @@ export function registerContentIpc(deps: ContentIpcDeps): void {
   ipcMain.handle(IPC.programProducePlan, (_e, programId: string) =>
     draftUnits.describeProducePlan(String(programId ?? ''))
   )
-  ipcMain.handle(IPC.programPlans, () => script.listPrograms().map((program) => script.planOf(program)))
-  ipcMain.handle(IPC.programScenesGet, (_e, programId: string) => script.scenesOf(String(programId ?? '')))
-  ipcMain.handle(IPC.programScenesSave, (_e, programId: string, scenes: ScriptScene[]) =>
-    guard(() => script.saveScenes(String(programId ?? ''), scenes))
+  ipcMain.handle(IPC.programPlans, () => programs.listPrograms().map((program) => programs.planOf(program)))
+  ipcMain.handle(IPC.programScenesGet, (_e, programId: string) => programs.scenesOf(String(programId ?? '')))
+  ipcMain.handle(IPC.programScenesSave, (_e, programId: string, scenes: ProgramScene[]) =>
+    guard(() => programs.saveScenes(String(programId ?? ''), scenes))
   )
   ipcMain.handle(IPC.programAudioProgress, (_e, programId: string) =>
     programPlayback.audioProgress(String(programId ?? ''))
@@ -290,10 +290,7 @@ export function registerContentIpc(deps: ContentIpcDeps): void {
   ipcMain.handle(IPC.sessionDetail, (_e, id: string) => {
     const session = storage.sessionGet(String(id ?? ''))
     if (!session) return null
-    const viewers = storage.sessionViewerAgg(session.id).map((agg) => ({
-      ...agg,
-      profile: storage.viewerGet(agg.name) ?? undefined
-    }))
+    const viewers = storage.sessionViewerAgg(session.id)
     return { session, items: storage.sessionSpeechItems(session.id), events: storage.sessionEvents(session.id), viewers }
   })
   ipcMain.handle(IPC.sessionDelete, (_e, id: string) => {

@@ -1,6 +1,6 @@
 import { BrowserWindow } from 'electron'
 import type { PoolResult } from '../../shared/types'
-import { friendlyError } from '../services/errorTranslate'
+import { friendlyError } from '../system/errorTranslate'
 
 /** 广播事件到全部未销毁窗口 */
 export function broadcastToWindows(channel: string, ...args: unknown[]): void {

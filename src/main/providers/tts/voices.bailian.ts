@@ -1,0 +1,27 @@
+import type { VoiceGroup } from '../../../shared/types'
+
+type Row = [id: string, name: string, desc?: string]
+const g = (label: string, rows: Row[]): VoiceGroup => ({ label, voices: rows.map(([id, name, desc]) => ({ id, name, ...(desc ? { desc } : {}) })) })
+
+export const qwen3TtsFlashVoices: VoiceGroup[] = [
+  g("系统音色", [["Cherry","芊悦","阳光积极、亲切自然小姐姐（女性）"],["Serena","苏瑶","温柔小姐姐（女性）"],["Ethan","晨煦","标准普通话，带部分北方口音。阳光、温暖、活力、朝气（男性）"],["Chelsie","千雪","二次元虚拟女友（女性）"],["Momo","茉兔","撒娇搞怪，逗你开心（女性）"],["Vivian","十三","拽拽的、可爱的小暴躁（女性）"],["Moon","月白","率性帅气的月白（男性）"],["Maia","四月","知性与温柔的碰撞（女性）"],["Kai","凯","耳朵的一场"],["Nofish","不吃鱼","不会翘舌音的设计师（男性）"],["Bella","萌宝","喝酒不打醉拳的小萝莉（女性）"],["Jennifer","詹妮弗","品牌级、电影质感般美语女声（女性）"],["Ryan","甜茶","节奏拉满，戏感炸裂，真实与张力共舞（男性）"],["Katerina","卡捷琳娜","御姐音色，韵律回味十足（女性）"],["Aiden","艾登","精通厨艺的美语大男孩（男性）"],["Eldric Sage","沧明子","沉稳睿智的老者，沧桑如松却心明如镜（男性）"],["Mia","乖小妹","温顺如春水，乖巧如初雪（女性）"],["Mochi","沙小弥","聪明伶俐的小大人，童真未泯却早慧如禅（男性）"],["Bellona","燕铮莺","声音洪亮，吐字清晰，人物鲜活，听得人热血沸腾；金戈铁马入梦来，字正腔圆间尽显千面人声的江湖（女性）"],["Vincent","田叔","一口独特的沙哑烟嗓，一开口便道尽了千军万马与江湖豪情（男性）"],["Bunny","萌小姬","“萌属性”爆棚的小萝莉（女性）"],["Neil","阿闻","平直的基线语调，字正腔圆的咬字发音，这就是最专业的新闻主持人（男性）"],["Elias","墨讲师","既保持学科严谨性，又通过叙事技巧将复杂知识转化为可消化的认知模块（女性）"],["Arthur","徐大爷","被岁月和旱烟浸泡过的质朴嗓音，不疾不徐地摇开了满村的奇闻异事（男性）"],["Nini","邻家妹妹","糯米糍一样又软又黏的嗓音，那一声声拉长了的“哥哥”，甜得能把人的骨头都叫酥了（女性）"],["Seren","小婉","温和舒缓的声线，助你更快地进入睡眠，晚安，好梦（女性）"],["Pip","顽屁小孩","调皮捣蛋却充满童真的他来了，这是你记忆中的小新吗（男性）"],["Stella","少女阿月","平时是甜到发腻的迷糊少女音，但在喊出“代表月亮消灭你”时，瞬间充满不容置疑的爱与正义（女性）"],["Bodega","博德加","热情的西班牙大叔（男性）"],["Sonrisa","索尼莎","热情开朗的拉美大姐（女性）"],["Alek","阿列克","一开口，是战斗民族的冷，也是毛呢大衣下的暖（男性）"],["Dolce","多尔切","慵懒的意大利大叔（男性）"],["Sohee","素熙","温柔开朗，情绪丰富的韩国欧尼（女性）"],["Ono Anna","小野杏","鬼灵精怪的青梅竹马（女性）"],["Lenn","莱恩","理性是底色，叛逆藏在细节里——穿西装也听后朋克的德国青年（男性）"],["Emilien","埃米尔安","浪漫的法国大哥哥（男性）"],["Andre","安德雷","声音磁性，自然舒服、沉稳男生（男性）"],["Radio Gol","拉迪奥·戈尔","足球诗人"],["Jada","上海-阿珍","风风火火的沪上阿姐（女性）"],["Dylan","北京-晓东","北京胡同里长大的少年（男性）"],["Li","南京-老李","耐心的瑜伽老师（男性）"],["Marcus","陕西-秦川","面宽话短，心实声沉——老陕的味道（男性）"],["Roy","闽南-阿杰","诙谐直爽、市井活泼的台湾哥仔形象（男性）"],["Peter","天津-李彼得","天津相声，专业捧哏（男性）"],["Sunny","四川-晴儿","甜到你心里的川妹子（女性）"],["Eric","四川-程川","一个跳脱市井的四川成都男子（男性）"],["Rocky","粤语-阿强","幽默风趣的阿强，在线陪聊（男性）"],["Kiki","粤语-阿清","甜美的港妹闺蜜（女性）"]]),
+]
+
+export const cosyvoiceV3PlusVoices: VoiceGroup[] = [
+  g("社交陪伴（标杆音色）", [["longanyang","龙安洋","阳光大男孩"],["longanhuan","龙安欢","欢脱元气女"]]),
+]
+
+export const cosyvoiceV3FlashVoices: VoiceGroup[] = [
+  g("社交陪伴（标杆音色）", [["longanyang","龙安洋","阳光大男孩"],["longanhuan_v3","龙安欢（V3）","欢脱元气女"],["longanhuan","龙安欢","欢脱元气女"],["longhuhu_v3","龙呼呼","天真烂漫女童"]]),
+  g("智能玩具/儿童故事机", [["longpaopao_v3","龙泡泡","飞天泡泡音"],["longjielidou_v3","龙杰力豆","阳光顽皮男"],["longxian_v3","龙仙","豪放可爱女"],["longling_v3","龙铃","稚气呆板女"]]),
+  g("消费电子-儿童有声书", [["longshanshan_v3","龙闪闪","戏剧化童声"],["longniuniu_v3","龙牛牛","阳光男童声"]]),
+  g("方言", [["longjiaxin_v3","龙嘉欣","优雅粤语女"],["longjiayi_v3","龙嘉怡","知性粤语女"],["longanyue_v3","龙安粤","欢脱粤语男"],["longlaotie_v3","龙老铁","东北直率男"],["longshange_v3","龙陕哥","原味陕北男"],["longanmin_v3","龙安闽","清纯萝莉女"]]),
+  g("出海营销", [["loongkyong_v3","loongkyong","韩语女"],["loongriko_v3","Riko","二次元霓虹女"],["loongtomoka_v3","loongtomoka","日语女"],["loongabby_v3","loongabby","美式英文女"],["loongandy_v3","loongandy","美式英文男"],["loongannie_v3","loongannie","美式英文女"],["loongava_v3","loongava","美式英文女"],["loongbeth_v3","loongbeth","美式英文女"],["loongbetty_v3","loongbetty","美式英文女"],["loongcally_v3","loongcally","美式英文女"],["loongcindy_v3","loongcindy","美式英文女"],["loongdavid_v3","loongdavid","美式英文男"],["loongdonna_v3","loongdonna","美式英文女"],["loongemily_v3","loongemily","英式英文女"],["loongeric_v3","loongeric","英式英文男"],["loongluna_v3","loongluna","英式英文女"],["loongluca_v3","loongluca","英式英文男"],["loongtomoya_v3","loongtomoya","日语男"],["loongyuuna_v3","Yuuna","日语女"],["loongyuuma_v3","Yuuma","日语男"],["loongjihun_v3","Jihun","韩语男"],["loongindah_v3","loongindah","印尼女"],["longfei_v3","龙飞","热血磁性男"],["longyingxiao_v3","龙应笑","清甜推销女"]]),
+  g("客服", [["longyingxun_v3","龙应询","年轻青涩男"],["longyingjing_v3","龙应静","低调冷静女"],["longyingling_v3","龙应聆","温和共情女"],["longyingtao_v3","龙应桃","温柔淡定女"]]),
+  g("语音助手", [["longxiaochun_v3","龙小淳","知性积极女"],["longxiaoxia_v3","龙小夏","沉稳权威女"],["longyumi_v3","YUMI","正经青年女"],["longanyun_v3","龙安昀","居家暖男"],["longanwen_v3","龙安温","优雅知性女"],["longanli_v3","龙安莉","利落从容女"],["longanlang_v3","龙安朗","清爽利落男"],["longyingmu_v3","龙应沐","优雅知性女"]]),
+  g("社交陪伴", [["longantai_v3","龙安台","嗲甜台湾女"],["longhua_v3","龙华","元气甜美女"],["longcheng_v3","龙橙","智慧青年男"],["longze_v3","龙泽","温暖元气男"],["longzhe_v3","龙哲","呆板大暖男"],["longyan_v3","龙颜","温暖春风女"],["longxing_v3","龙星","温婉邻家女"],["longtian_v3","龙天","磁性理智男"],["longwan_v3","龙婉","细腻柔声女"],["longqiang_v3","龙嫱","浪漫风情女"],["longfeifei_v3","龙菲菲","甜美娇气女"],["longhao_v3","龙浩","多情忧郁男"],["longanrou_v3","龙安柔","温柔闺蜜女"],["longhan_v3","龙寒","温暖痴情男"],["longanzhi_v3","龙安智","睿智轻熟男"],["longanling_v3","龙安灵","思维灵动女"],["longanya_v3","龙安雅","高雅气质女"],["longanqin_v3","龙安亲","亲和活泼女"]]),
+  g("有声书", [["longmiao_v3","龙妙","抑扬顿挫女"],["longsanshu_v3","龙三叔","沉稳质感男"],["longyuan_v3","龙媛","温暖治愈女"],["longyue_v3","龙悦","温暖磁性女"],["longxiu_v3","龙修","博才说书男"],["longnan_v3","龙楠","睿智青年男"],["longwanjun_v3","龙婉君","细腻柔声女"],["longyichen_v3","龙逸尘","洒脱活力男"],["longlaobo_v3","龙老伯","沧桑岁月爷"],["longlaoyi_v3","龙老姨","烟火从容阿姨"]]),
+  g("短视频配音", [["longjiqi_v3","龙机器","呆萌机器人"],["longhouge_v3","龙猴哥","经典猴哥"],["longdaiyu_v3","龙黛玉","娇率才女音"]]),
+  g("直播带货", [["longanran_v3","龙安燃","活泼质感女"],["longanxuan_v3","龙安宣","经典直播女"]]),
+  g("新闻播报", [["longshuo_v3","龙硕","博才干练男"],["longshu_v3","龙书","沉稳青年男"],["loongbella_v3","Bella3.0","精准干练女"]]),
+]

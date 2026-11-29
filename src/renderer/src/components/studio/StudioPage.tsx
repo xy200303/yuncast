@@ -58,7 +58,7 @@ import {
   type DraftUnit,
   type Program,
   type ProgramLanguage,
-  type ScriptScene,
+  type ProgramScene,
   type SessionConfig
 } from '../../../../shared/types'
 
@@ -103,7 +103,7 @@ export function StudioPage() {
   const setDisplayMode = useLiveStore((s) => s.setDisplayMode)
 
   const [program, setProgram] = useState<Program | null>(null)
-  const [scenes, setScenes] = useState<ScriptScene[]>([])
+  const [scenes, setScenes] = useState<ProgramScene[]>([])
   const [session, setSession] = useState<SessionConfig | null>(null)
 
   // 右侧仅保留干净的「AI 编剧」对话抽屉（默认收起，不挤压画布）
@@ -161,7 +161,7 @@ export function StudioPage() {
     void loadWorkspace()
   }, [loadWorkspace])
 
-  useDataRefresh(['drafts', 'scripts', 'knowledge', 'voices'], () => {
+  useDataRefresh(['drafts', 'programs', 'knowledge', 'voices'], () => {
     void loadWorkspace()
   })
 
